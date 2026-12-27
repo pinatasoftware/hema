@@ -1,0 +1,282 @@
+/// Private low-level ERTS NIF ABI bridge for Hema M0.
+///
+/// All raw pointer operations, `std.Unsafe`, `@indirect` calls, dynamic symbol
+/// resolution (`dlsym`), and ERTS struct layouts are strictly confined here.
+/// Application logic lives in `hema_native.math` and never sees ERTS types.
+namespace hema_native.erts
+
+// OTP 29.1.1 / ERTS 17.1 NIF ABI constants (verified against erl_nif.h on Linux x86_64).
+priv const ERL_NIF_MAJOR_VERSION: i32 = 2i32
+priv const ERL_NIF_MINOR_VERSION: i32 = 18i32
+priv const ERL_NIF_DIRTY_NIF_OPTION: u32 = 1u32
+priv const SIZEOF_ERL_NIF_RESOURCE_TYPE_INIT: u64 = 40u64
+
+// On Linux glibc, RTLD_DEFAULT is ((void *) 0).
+priv const RTLD_DEFAULT: u64 = 0u64
+
+@derive(Copy)
+@repr(C)
+pub struct ErlNifFunc {
+    priv name: std.ffi.Ptr<u8>
+    priv arity: u32
+    priv fptr: std.ffi.CFn<u64>
+    priv flags: u32
+}
+
+@derive(Copy)
+@repr(C)
+pub struct ErlNifEntry {
+    priv major: i32
+    priv minor: i32
+    priv name: std.ffi.Ptr<u8>
+    priv num_of_funcs: i32
+    priv funcs: std.ffi.Ptr<ErlNifFunc>
+    priv load: std.ffi.CFn<u64>
+    priv reload: std.ffi.CFn<u64>
+    priv upgrade: std.ffi.CFn<u64>
+    priv unload: std.ffi.CFn<u64>
+    priv vm_variant: std.ffi.Ptr<u8>
+    priv options: u32
+    priv sizeof_resource_type_init: std.ffi.CSize
+    priv min_erts: std.ffi.Ptr<u8>
+}
+
+/// Resolved ERTS function pointers stored in BEAM per-module `priv_data`
+/// during `load` and released during `unload`.
+@derive(Copy)
+@repr(C)
+priv struct ErtsApi {
+    enif_get_long: u64
+    enif_make_long: u64
+    enif_make_badarg: u64
+}
+
+priv shareable extern service LibcAlloc {
+    fn calloc(count: std.ffi.CSize, size: std.ffi.CSize) -> u64 = "calloc";
+    fn free(ptr: u64) = "free";
+    fn dlsym(handle: u64, symbol: std.ffi.CStr) -> u64 = "dlsym";
+}
+
+priv shareable extern service ErtsCall {
+    @indirect fn priv_data(fp: u64, env: u64) -> u64;
+    @indirect fn get_long(fp: u64, env: u64, term: u64, mut out: std.ffi.CLong) -> i32;
+    @indirect fn make_long(fp: u64, env: u64, value: std.ffi.CLong) -> u64;
+    @indirect fn make_badarg(fp: u64, env: u64) -> u64;
+}
+
+priv shareable extern service NifSymbols {
+    @c_symbol("hema_nif_load") fn load() -> std.ffi.CFn<u64>;
+    @c_symbol("hema_nif_unload") fn unload() -> std.ffi.CFn<u64>;
+    @c_symbol("hema_nif_identity") fn identity() -> std.ffi.CFn<u64>;
+    @c_symbol("hema_nif_add") fn add() -> std.ffi.CFn<u64>;
+}
+
+priv fn cstr_ptr(s: std.ffi.CStr) -> std.ffi.Ptr<u8> needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u8>(std.ffi.CStr.as_ptr(s))
+}
+
+priv fn badarg_dynamic(env_raw: u64) -> u64 needs { LibcAlloc, ErtsCall } {
+    let fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_badarg")
+    if fp == 0u64 { return 0u64 }
+    ErtsCall.make_badarg(fp, env_raw)
+}
+
+priv fn load_erts_api(env_raw: u64) -> Option<ErtsApi> needs { std.Unsafe, LibcAlloc, ErtsCall } {
+    let priv_data_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_priv_data")
+    if priv_data_fp == 0u64 { return .None }
+    let api_raw = ErtsCall.priv_data(priv_data_fp, env_raw)
+    if api_raw == 0u64 { return .None }
+    .Some(std.ffi.Ptr.from_raw<ErtsApi>(api_raw).read())
+}
+
+/// BEAM NIF `load` callback: resolves real LP64 ERTS symbols once into `priv_data`.
+@c_fn("hema_nif_load")
+priv fn hema_nif_load(
+    _env: Option<std.ffi.Ptr<u8>>,
+    priv_data: Option<std.ffi.MutPtr<u64>>,
+    _load_info: u64,
+) -> i32 {
+    provide { std.Unsafe } {
+        provide { LibcAlloc } {
+            let .Some(priv_slot) = priv_data else { return 1i32 }
+
+            // On Linux x86_64 (LP64, SIZEOF_LONG == 8), enif_get_int64/enif_make_int64
+            // are header macros aliasing enif_get_long/enif_make_long.
+            let get_long_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_get_long")
+            let make_long_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_long")
+            let make_badarg_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_badarg")
+            if get_long_fp == 0u64 || make_long_fp == 0u64 || make_badarg_fp == 0u64 {
+                return 1i32
+            }
+
+            let api_size = std.mem.size_of<ErtsApi>()
+            let api_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(1u64), std.ffi.CSize.from_u64(api_size))
+            if api_raw == 0u64 { return 1i32 }
+
+            let api_ptr = std.ffi.MutPtr.from_raw<ErtsApi>(api_raw)
+            api_ptr.write(
+                ErtsApi {
+                    enif_get_long: get_long_fp,
+                    enif_make_long: make_long_fp,
+                    enif_make_badarg: make_badarg_fp,
+                },
+            )
+            priv_slot.write(api_raw)
+            0i32
+        }
+    }
+}
+
+/// BEAM NIF `unload` callback: releases per-module `priv_data`.
+@c_fn("hema_nif_unload")
+priv fn hema_nif_unload(
+    _env: Option<std.ffi.Ptr<u8>>,
+    priv_data: Option<std.ffi.Ptr<u8>>,
+) {
+    provide { LibcAlloc } {
+        if priv_data is .Some(p) {
+            LibcAlloc.free(p.raw())
+        }
+    }
+}
+
+/// `Hema.Native.identity/1`: returns the received BEAM term without retaining `env` or `argv`.
+@c_fn("hema_nif_identity")
+priv fn hema_nif_identity(
+    env: Option<std.ffi.Ptr<u8>>,
+    argc: i32,
+    argv: Option<std.ffi.Ptr<u64>>,
+) -> u64 {
+    provide { std.Unsafe } {
+        provide { LibcAlloc, ErtsCall } {
+            let .Some(env_ptr) = env else { return 0u64 }
+            if argc != 1i32 {
+                return badarg_dynamic(env_ptr.raw())
+            }
+            let .Some(argv_ptr) = argv else {
+                return badarg_dynamic(env_ptr.raw())
+            }
+            argv_ptr.read_at(0u64)
+        }
+    }
+}
+
+/// `Hema.Native.add/2`: decodes two signed 64-bit integers, delegates to `hema_native.math.add_i64`,
+/// and converts invalid arguments, out-of-range operands, or i64 overflow into BEAM `badarg`.
+@c_fn("hema_nif_add")
+priv fn hema_nif_add(
+    env: Option<std.ffi.Ptr<u8>>,
+    argc: i32,
+    argv: Option<std.ffi.Ptr<u64>>,
+) -> u64 {
+    provide { std.Unsafe } {
+        provide { LibcAlloc, ErtsCall } {
+            let .Some(env_ptr) = env else { return 0u64 }
+            let env_raw = env_ptr.raw()
+
+            let .Some(api) = load_erts_api(env_raw) else {
+                return badarg_dynamic(env_raw)
+            }
+
+            if argc != 2i32 {
+                return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+            }
+            let .Some(argv_ptr) = argv else {
+                return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+            }
+
+            let term_a = argv_ptr.read_at(0u64)
+            let term_b = argv_ptr.read_at(1u64)
+
+            let raw_a = std.ffi.CLong.from_i64(0i64)
+            if ErtsCall.get_long(api.enif_get_long, env_raw, term_a, mut raw_a) == 0i32 {
+                return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+            }
+
+            let raw_b = std.ffi.CLong.from_i64(0i64)
+            if ErtsCall.get_long(api.enif_get_long, env_raw, term_b, mut raw_b) == 0i32 {
+                return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+            }
+
+            let a = raw_a.to_i64()
+            let b = raw_b.to_i64()
+
+            try {
+                let sum = hema_native.math.add_i64(a, b)?
+                ErtsCall.make_long(api.enif_make_long, env_raw, std.ffi.CLong.from_i64(sum))
+            } catch {
+                std.Overflow => ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+            }
+        }
+    }
+}
+
+/// BEAM NIF entry point exported directly from Blood (zero C code).
+/// Returns an opaque `ErlNifEntry*` (`const void*`) or `NULL` on allocation failure.
+@export("nif_init")
+pub fn nif_init() -> Option<std.ffi.Ptr<u8>> {
+    // Keep all `@c_fn` callbacks reachable for `@c_symbol(...)` link-time references.
+    if false {
+        let _ = hema_nif_load(.None, .None, 0u64)
+        hema_nif_unload(.None, .None)
+        let _ = hema_nif_identity(.None, 0i32, .None)
+        let _ = hema_nif_add(.None, 0i32, .None)
+    }
+
+    provide { std.Unsafe } {
+        provide { LibcAlloc, NifSymbols } {
+            let func_size = std.mem.size_of<ErlNifFunc>()
+            let entry_size = std.mem.size_of<ErlNifEntry>()
+
+            let funcs_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(2u64), std.ffi.CSize.from_u64(func_size))
+            if funcs_raw == 0u64 { return .None }
+
+            let entry_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(1u64), std.ffi.CSize.from_u64(entry_size))
+            if entry_raw == 0u64 {
+                LibcAlloc.free(funcs_raw)
+                return .None
+            }
+
+            let funcs_ptr = std.ffi.MutPtr.from_raw<ErlNifFunc>(funcs_raw)
+            funcs_ptr.write_at(
+                0u64,
+                ErlNifFunc {
+                    name: cstr_ptr(c"identity"),
+                    arity: 1u32,
+                    fptr: NifSymbols.identity(),
+                    flags: 0u32,
+                },
+            )
+            funcs_ptr.write_at(
+                1u64,
+                ErlNifFunc {
+                    name: cstr_ptr(c"add"),
+                    arity: 2u32,
+                    fptr: NifSymbols.add(),
+                    flags: 0u32,
+                },
+            )
+
+            let entry_ptr = std.ffi.MutPtr.from_raw<ErlNifEntry>(entry_raw)
+            entry_ptr.write(
+                ErlNifEntry {
+                    major: ERL_NIF_MAJOR_VERSION,
+                    minor: ERL_NIF_MINOR_VERSION,
+                    name: cstr_ptr(c"Elixir.Hema.Native"),
+                    num_of_funcs: 2i32,
+                    funcs: std.ffi.Ptr.as_const(funcs_ptr),
+                    load: NifSymbols.load(),
+                    reload: std.ffi.CFn.null<u64>(),
+                    upgrade: std.ffi.CFn.null<u64>(),
+                    unload: NifSymbols.unload(),
+                    vm_variant: cstr_ptr(c"beam.vanilla"),
+                    options: ERL_NIF_DIRTY_NIF_OPTION,
+                    sizeof_resource_type_init: std.ffi.CSize.from_u64(SIZEOF_ERL_NIF_RESOURCE_TYPE_INIT),
+                    min_erts: cstr_ptr(c"erts-14.0"),
+                },
+            )
+
+            .Some(std.ffi.Ptr.from_raw<u8>(entry_raw))
+        }
+    }
+}

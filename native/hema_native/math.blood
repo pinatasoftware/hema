@@ -1,0 +1,10 @@
+/// Pure typed Blood application logic for Hema M0.
+///
+/// This module intentionally has zero knowledge of ERTS, raw pointers, or `std.Unsafe`.
+namespace hema_native.math
+
+/// Adds two signed 64-bit integers with explicit overflow detection.
+/// Fails with `std.Overflow` instead of trapping on overflow.
+pub fn add_i64(a: i64, b: i64) -> i64 fails { std.Overflow } {
+    std.i64.checked_add(a, b)?
+}

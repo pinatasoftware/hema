@@ -1,0 +1,35 @@
+/// Unit tests for pure Blood math logic and ERTS ABI struct layouts.
+namespace hema_native.tests
+
+test "add_i64 computes normal and boundary sums without overflow" {
+    assert hema_native.math.add_i64(20i64, 22i64)? == 42i64
+    assert hema_native.math.add_i64(-7i64, 3i64)? == -4i64
+    assert hema_native.math.add_i64(std.i64.MAX, 0i64)? == std.i64.MAX
+    assert hema_native.math.add_i64(std.i64.MIN, 0i64)? == std.i64.MIN
+    assert hema_native.math.add_i64(std.i64.MAX, std.i64.MIN)? == -1i64
+}
+
+test "add_i64 fails with Overflow on positive and negative overflow" {
+    let pos_overflow = try {
+        let _ = hema_native.math.add_i64(std.i64.MAX, 1i64)?
+        false
+    } catch {
+        std.Overflow => true
+    }
+    assert pos_overflow
+
+    let neg_overflow = try {
+        let _ = hema_native.math.add_i64(std.i64.MIN, -1i64)?
+        false
+    } catch {
+        std.Overflow => true
+    }
+    assert neg_overflow
+}
+
+test "ERTS ABI struct sizes and alignments match OTP 29.1.1 on Linux x86_64" {
+    assert std.mem.size_of<hema_native.erts.ErlNifFunc>() == 32u64
+    assert std.mem.align_of<hema_native.erts.ErlNifFunc>() == 8u64
+    assert std.mem.size_of<hema_native.erts.ErlNifEntry>() == 96u64
+    assert std.mem.align_of<hema_native.erts.ErlNifEntry>() == 8u64
+}
