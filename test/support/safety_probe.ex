@@ -1,18 +1,12 @@
 defmodule Hema.SafetyProbe do
   @moduledoc false
 
-  @on_load :load_nif
-
-  def load_nif do
-    :code.purge(__MODULE__)
-
-    load_path =
-      :hema
-      |> Application.app_dir("priv/native/libhema_safety_probe")
-      |> String.to_charlist()
-
-    :erlang.load_nif(load_path, 0)
-  end
+  use Hema,
+    otp_app: :hema,
+    package: :hema_safety_probe,
+    path: "native/hema_safety_probe",
+    mode: :release,
+    rt_prefix: "hema_probe"
 
   def unguarded_trap, do: :erlang.nif_error(:nif_not_loaded)
   def guarded_trap(_kind), do: :erlang.nif_error(:nif_not_loaded)

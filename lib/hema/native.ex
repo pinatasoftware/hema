@@ -6,19 +6,11 @@ defmodule Hema.Native do
   library is not loaded. No Elixir fallback implementations exist.
   """
 
-  @on_load :load_nif
-
-  @doc false
-  def load_nif do
-    :code.purge(__MODULE__)
-
-    load_path =
-      :hema
-      |> Application.app_dir("priv/native/libhema_native")
-      |> String.to_charlist()
-
-    :erlang.load_nif(load_path, 0)
-  end
+  use Hema,
+    otp_app: :hema,
+    package: :hema_native,
+    path: "native/hema_native",
+    mode: :release
 
   @doc """
   Returns the received BEAM term unchanged without retaining `env` or `argv`.

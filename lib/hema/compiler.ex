@@ -1,0 +1,237 @@
+defmodule Hema.Compiler do
+  @moduledoc """
+  Incremental Blood `cdylib` builder for `use Hema`.
+
+  Computes a SHA-256 fingerprint over Blood sources, manifests, build mode, `--rt-prefix`,
+  and active Blood toolchain version. Skips invoking `blood build` when the artifact and
+  fingerprint are already up to date, and replaces shared libraries atomically (unlink +
+  rename) on rebuild.
+  """
+
+  alias Hema.{Codegen, Config}
+
+  @type compile_status :: :compiled | :cached | :skipped
+
+  @doc """
+  Compiles (or reuses cached artifact for) a Blood NIF package configured via `use Hema`.
+  Returns `{status, updated_config}` with `external_resources` populated.
+  """
+  @spec compile_package(module(), atom(), keyword(), keyword()) :: {compile_status(), Config.t()}
+  def compile_package(module, otp_app, app_env, opts) do
+    config = Config.from(module, otp_app, app_env, opts)
+    root = File.cwd!()
+    package_dir = Path.expand(config.path, root)
+
+    if config.skip_compilation? do
+      {:skipped, config}
+    else
+      ensure_package_dir!(package_dir, config.package)
+
+      if config.nifs != nil do
+        Codegen.write_if_changed!(config, package_dir)
+      end
+
+      source_files = collect_source_files(package_dir)
+      config = %{config | external_resources: source_files}
+
+      blood_bin = resolve_blood_binary!(config.blood)
+      blood_version = query_blood_version!(blood_bin)
+      target_path = Config.artifact_path(config, root)
+      fp_path = fingerprint_path(config.package)
+      current_fp = compute_fingerprint(package_dir, source_files, config, blood_version, target_path)
+
+      if not config.force_rebuild? and up_to_date?(target_path, fp_path, current_fp) do
+        sync_build_structure()
+        {:cached, config}
+      else
+        run_blood_build!(blood_bin, package_dir, config, target_path)
+        write_fingerprint!(fp_path, current_fp)
+        sync_build_structure()
+        {:compiled, config}
+      end
+    end
+  end
+
+  @doc """
+  Computes a deterministic hex SHA-256 fingerprint over all tracked Blood sources,
+  build flags, and Blood compiler version.
+  """
+  @spec compute_fingerprint(String.t(), [String.t()], Config.t(), String.t(), String.t()) ::
+          String.t()
+  def compute_fingerprint(package_dir, source_files, %Config{} = config, blood_version, target_path) do
+    hasher = :crypto.hash_init(:sha256)
+
+    hasher =
+      hasher
+      |> :crypto.hash_update("hema-fp-v1\0")
+      |> :crypto.hash_update("#{config.package}\0")
+      |> :crypto.hash_update("#{config.mode}\0")
+      |> :crypto.hash_update("#{config.rt_prefix || ""}\0")
+      |> :crypto.hash_update("#{blood_version}\0")
+      |> :crypto.hash_update("#{target_path}\0")
+
+    hasher =
+      source_files
+      |> Enum.sort()
+      |> Enum.reduce(hasher, fn abs_path, acc ->
+        rel = Path.relative_to(abs_path, package_dir)
+        bytes = File.read!(abs_path)
+
+        acc
+        |> :crypto.hash_update(rel)
+        |> :crypto.hash_update("\0")
+        |> :crypto.hash_update(<<byte_size(bytes)::64>>)
+        |> :crypto.hash_update(bytes)
+      end)
+
+    hasher
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
+  end
+
+  @doc """
+  Lists all Blood source files and manifests in `package_dir`, excluding `.blood*` caches.
+  """
+  @spec collect_source_files(String.t()) :: [String.t()]
+  def collect_source_files(package_dir) do
+    package_dir
+    |> walk_blood_files()
+    |> Enum.sort()
+  end
+
+  defp walk_blood_files(dir) do
+    dir
+    |> File.ls!()
+    |> Enum.flat_map(fn entry ->
+      if String.starts_with?(entry, ".blood") or entry == ".git" do
+        []
+      else
+        full = Path.join(dir, entry)
+
+        cond do
+          File.dir?(full) -> walk_blood_files(full)
+          String.ends_with?(entry, ".blood") or entry == "package.lock" -> [full]
+          true -> []
+        end
+      end
+    end)
+  end
+
+  defp ensure_package_dir!(package_dir, package) do
+    manifest = Path.join(package_dir, "package.blood")
+
+    unless File.dir?(package_dir) and File.regular?(manifest) do
+      raise """
+      Hema could not find Blood package `#{package}` at #{package_dir}.
+      Expected manifest file: #{manifest}
+      """
+    end
+  end
+
+  defp resolve_blood_binary!(:system) do
+    System.find_executable("blood") ||
+      raise """
+      Blood compiler (`blood`) not found in PATH.
+      Install Blood 0.0.24+ or configure `blood: {:bin, "/path/to/blood"}` in `use Hema`.
+      """
+  end
+
+  defp resolve_blood_binary!({:bin, path}) do
+    if File.regular?(path) do
+      path
+    else
+      raise "Configured Blood compiler binary does not exist: #{path}"
+    end
+  end
+
+  defp query_blood_version!(blood_bin) do
+    case System.cmd(blood_bin, ["--version"], stderr_to_stdout: true) do
+      {out, 0} ->
+        String.trim(out)
+
+      {out, status} ->
+        raise "Failed to query Blood compiler version (`#{blood_bin} --version`, exit #{status}):\n#{out}"
+    end
+  end
+
+  defp run_blood_build!(blood_bin, package_dir, %Config{} = config, target_path) do
+    priv_dir = Path.dirname(target_path)
+    File.mkdir_p!(priv_dir)
+
+    tmp_path = "#{target_path}.tmp.#{System.unique_integer([:positive])}"
+    File.rm(tmp_path)
+
+    mode_flag = if config.mode == :release, do: "--release", else: "--dev"
+    args = ["build", config.package, "--emit", "cdylib", mode_flag]
+
+    args =
+      if is_binary(config.rt_prefix) and config.rt_prefix != "" do
+        args ++ ["--rt-prefix", config.rt_prefix]
+      else
+        args
+      end
+
+    args = args ++ ["-o", tmp_path]
+
+    info("Compiling Blood NIF #{config.package} (#{config.mode}#{rt_suffix(config.rt_prefix)})...")
+
+    {output, status} =
+      System.cmd(blood_bin, args, cd: package_dir, env: config.env, stderr_to_stdout: true)
+
+    if status != 0 do
+      File.rm(tmp_path)
+
+      raise """
+      Blood NIF compilation failed for `#{config.package}` (exit status #{status}):
+      Command: #{blood_bin} #{Enum.join(args, " ")}
+      Directory: #{package_dir}
+
+      #{output}
+      """
+    end
+
+    unless File.regular?(tmp_path) do
+      raise "Blood build exited 0 for `#{config.package}` but did not produce #{tmp_path}"
+    end
+
+    # Unlink existing shared library before renaming so mapped pages in running
+    # processes are never overwritten in place.
+    File.rm(target_path)
+    File.rename!(tmp_path, target_path)
+  end
+
+  defp rt_suffix(nil), do: ""
+  defp rt_suffix(prefix), do: ", rt-prefix=#{prefix}"
+
+  defp fingerprint_path(package) do
+    base =
+      if Code.ensure_loaded?(Mix.Project) and Mix.Project.get() != nil do
+        Mix.Project.build_path()
+      else
+        Path.join(System.tmp_dir!(), "hema_build")
+      end
+
+    Path.join([base, "hema", "#{package}.fingerprint"])
+  end
+
+  defp up_to_date?(target_path, fp_path, expected_fp) do
+    File.regular?(target_path) and File.read(fp_path) == {:ok, expected_fp}
+  end
+
+  defp write_fingerprint!(fp_path, fp) do
+    fp_path |> Path.dirname() |> File.mkdir_p!()
+    File.write!(fp_path, fp)
+  end
+
+  defp sync_build_structure do
+    if Code.ensure_loaded?(Mix.Project) and Mix.Project.get() != nil do
+      Mix.Project.build_structure()
+    end
+  end
+
+  defp info(msg) do
+    if Code.ensure_loaded?(Mix) and function_exported?(Mix, :shell, 0) do
+      Mix.shell().info(msg)
+    end
+  end
+end

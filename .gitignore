@@ -5,5 +5,8 @@
 /priv/native/*.dll
 /native/*/.blood/
 /native/*/.blood-store/
+/test/fixtures/*/.blood/
+/test/fixtures/*/.blood-store/
+/test/fixtures/*/hema_nif_gen.blood
 *.beam
 erl_crash.dump
