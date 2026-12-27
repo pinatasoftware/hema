@@ -35,10 +35,9 @@ defmodule Hema.Compiler do
       end
 
       source_files = collect_source_files(package_dir)
-      config = %{config | external_resources: source_files}
-
       target_path = Config.artifact_path(config, root)
       fp_path = fingerprint_path(config.package)
+      config = %{config | external_resources: source_files ++ [target_path, fp_path]}
       current_fp = compute_fingerprint(package_dir, source_files, config, blood_version, target_path)
 
       if not config.force_rebuild? and up_to_date?(target_path, fp_path, current_fp) do
@@ -64,10 +63,11 @@ defmodule Hema.Compiler do
 
     hasher =
       hasher
-      |> :crypto.hash_update("hema-fp-v2\0")
+      |> :crypto.hash_update("hema-fp-v3\0")
       |> :crypto.hash_update("#{config.package}\0")
       |> :crypto.hash_update("#{config.mode}\0")
       |> :crypto.hash_update("#{config.rt_prefix || ""}\0")
+      |> :crypto.hash_update("#{config.target || ""}\0")
       |> :crypto.hash_update("#{blood_version}\0")
       |> :crypto.hash_update("#{target_path}\0")
 
@@ -189,9 +189,16 @@ defmodule Hema.Compiler do
         args
       end
 
+    args =
+      if is_binary(config.target) and config.target != "" do
+        args ++ ["--target", config.target]
+      else
+        args
+      end
+
     args = args ++ ["-o", tmp_path]
 
-    info("Compiling Blood NIF #{config.package} (#{config.mode}#{rt_suffix(config.rt_prefix)})...")
+    info("Compiling Blood NIF #{config.package} (#{config.mode}#{rt_suffix(config.rt_prefix)}#{target_suffix(config.target)})...")
 
     {output, status} =
       System.cmd(blood_bin, args, cd: package_dir, env: config.env, stderr_to_stdout: true)
@@ -220,6 +227,31 @@ defmodule Hema.Compiler do
 
   defp rt_suffix(nil), do: ""
   defp rt_suffix(prefix), do: ", rt-prefix=#{prefix}"
+
+  defp target_suffix(nil), do: ""
+  defp target_suffix(target), do: ", target=#{target}"
+
+  @doc """
+  Removes compiled native artifacts under `priv/native` and incremental fingerprints
+  under `_build/<env>/hema`.
+  """
+  @spec clean_all(String.t()) :: :ok
+  def clean_all(root \\ File.cwd!()) do
+    priv_native = Path.join(root, "priv/native")
+
+    if File.dir?(priv_native) do
+      priv_native
+      |> File.ls!()
+      |> Enum.filter(&Regex.match?(~r/\.(so|dll|dylib)(\.tmp\.\d+)?$/, &1))
+      |> Enum.each(&File.rm(Path.join(priv_native, &1)))
+    end
+
+    if Code.ensure_loaded?(Mix.Project) and Mix.Project.get() != nil do
+      File.rm_rf(Path.join(Mix.Project.build_path(), "hema"))
+    end
+
+    :ok
+  end
 
   defp fingerprint_path(package) do
     base =

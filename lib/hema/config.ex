@@ -12,6 +12,7 @@ defmodule Hema.Config do
     :package,
     :path,
     :rt_prefix,
+    :target,
     :load_from,
     :nifs,
     resources: [],
@@ -34,6 +35,7 @@ defmodule Hema.Config do
           package: String.t(),
           path: String.t(),
           rt_prefix: String.t() | nil,
+          target: String.t() | nil,
           load_from: {atom(), String.t()},
           nifs: list() | nil,
           resources: list(),
@@ -87,6 +89,13 @@ defmodule Hema.Config do
         other -> raise ArgumentError, "Hema :rt_prefix must be :auto, nil, or a valid string, got: #{inspect(other)}"
       end
 
+    target =
+      case Keyword.get(merged, :target) do
+        nil -> nil
+        t when is_binary(t) and t != "" -> t
+        other -> raise ArgumentError, "Hema :target must be nil or a non-empty target triple string, got: #{inspect(other)}"
+      end
+
     load_from =
       case Keyword.get(merged, :load_from) do
         nil -> {otp_app, Path.join(@priv_native_dir, "lib#{package}")}
@@ -111,6 +120,7 @@ defmodule Hema.Config do
       package: package,
       path: path,
       rt_prefix: rt_prefix,
+      target: target,
       load_from: load_from,
       nifs: nifs,
       resources: resources,
@@ -128,8 +138,24 @@ defmodule Hema.Config do
   Returns the host shared-library file path under `priv/native` (with `.so` suffix on Linux).
   """
   @spec artifact_path(t(), String.t()) :: String.t()
-  def artifact_path(%__MODULE__{package: package}, root \\ File.cwd!()) do
-    Path.join([root, @priv_native_dir, "lib#{package}#{shared_lib_ext()}"])
+  def artifact_path(%__MODULE__{package: package, target: target}, root \\ File.cwd!()) do
+    Path.join([root, @priv_native_dir, "lib#{package}#{shared_lib_ext(target)}"])
+  end
+
+  @doc """
+  Returns the BEAM NIF shared-library extension for `target` (`.dll` on Windows,
+  `.so` on Linux, macOS, and other Unix targets—matching `:erlang.load_nif/2`).
+  """
+  @spec shared_lib_ext(String.t() | nil) :: String.t()
+  def shared_lib_ext(nil) do
+    case :os.type() do
+      {:win32, _} -> ".dll"
+      {:unix, _} -> ".so"
+    end
+  end
+
+  def shared_lib_ext(target) when is_binary(target) do
+    if String.contains?(String.downcase(target), "windows"), do: ".dll", else: ".so"
   end
 
   @doc """
@@ -211,12 +237,5 @@ defmodule Hema.Config do
   defp validate_load_data!(load_data, load_data_fun) do
     raise ArgumentError,
           "Only :load_data or :load_data_fun may be set, not both (got load_data: #{inspect(load_data)}, load_data_fun: #{inspect(load_data_fun)})"
-  end
-
-  defp shared_lib_ext do
-    case :os.type() do
-      {:win32, _} -> ".dll"
-      {:unix, _} -> ".so"
-    end
   end
 end

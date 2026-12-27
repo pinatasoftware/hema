@@ -173,7 +173,11 @@ defmodule Hema.Codegen do
     priv const ERL_NIF_UTF8: u32 = 2u32
     priv const ERL_NIF_MAP_ITERATOR_FIRST: u32 = 1u32
     priv const ERL_NIF_RT_CREATE_TAKEOVER: u32 = 3u32
-    priv const RTLD_DEFAULT: u64 = 0u64
+
+    // POSIX RTLD_DEFAULT: ((void *)0) on Linux glibc, ((void *)-2) on macOS/Darwin.
+    priv fn rtld_default() -> u64 {
+        if std.os.target() is .MacOs { 0xFFFF_FFFF_FFFF_FFFEu64 } else { 0u64 }
+    }
 
     @derive(Copy)
     @repr(C)
@@ -349,13 +353,13 @@ defmodule Hema.Codegen do
     }
 
     priv fn badarg_dynamic(env_raw: u64) -> u64 needs { LibcAlloc, ErtsCall } {
-        let fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_badarg")
+        let fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_badarg")
         if fp == 0u64 { return 0u64 }
         ErtsCall.make_badarg(fp, env_raw)
     }
 
     priv fn load_api_raw(env_raw: u64) -> u64 needs { LibcAlloc, ErtsCall } {
-        let priv_data_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_priv_data")
+        let priv_data_fp = LibcAlloc.dlsym(rtld_default(), c"enif_priv_data")
         if priv_data_fp == 0u64 { return 0u64 }
         ErtsCall.priv_data(priv_data_fp, env_raw)
     }
@@ -656,44 +660,44 @@ defmodule Hema.Codegen do
                 let env_raw = env_ptr.raw()
                 let .Some(priv_slot) = priv_data else { return 1i32 }
 
-                let get_long_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_get_long")
-                let make_long_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_long")
-                let make_int_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_int")
-                let get_double_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_get_double")
-                let make_double_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_double")
-                let make_badarg_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_badarg")
-                let raise_exception_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_raise_exception")
-                let make_atom_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_atom")
-                let get_atom_len_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_get_atom_length")
-                let get_atom_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_get_atom")
-                let make_new_atom_len_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_new_atom_len")
-                let make_existing_atom_len_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_existing_atom_len")
-                let inspect_binary_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_inspect_binary")
-                let make_new_binary_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_new_binary")
-                let get_tuple_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_get_tuple")
-                let make_tuple_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_tuple_from_array")
-                let get_list_len_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_get_list_length")
-                let get_list_cell_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_get_list_cell")
-                let make_list_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_list_from_array")
-                let is_map_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_is_map")
-                let get_map_size_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_get_map_size")
-                let make_new_map_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_new_map")
-                let make_map_arrays_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_map_from_arrays")
-                let map_iter_create_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_map_iterator_create")
-                let map_iter_destroy_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_map_iterator_destroy")
-                let map_iter_get_pair_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_map_iterator_get_pair")
-                let map_iter_next_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_map_iterator_next")
-                let init_rt_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_init_resource_type")
-                let alloc_res_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_alloc_resource")
-                let release_res_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_release_resource")
-                let make_res_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_resource")
-                let get_res_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_get_resource")
-                let mtx_create_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_mutex_create")
-                let mtx_destroy_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_mutex_destroy")
-                let mtx_lock_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_mutex_lock")
-                let mtx_unlock_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_mutex_unlock")
-                let consume_timeslice_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_consume_timeslice")
-                let thread_type_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_thread_type")
+                let get_long_fp = LibcAlloc.dlsym(rtld_default(), c"enif_get_long")
+                let make_long_fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_long")
+                let make_int_fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_int")
+                let get_double_fp = LibcAlloc.dlsym(rtld_default(), c"enif_get_double")
+                let make_double_fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_double")
+                let make_badarg_fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_badarg")
+                let raise_exception_fp = LibcAlloc.dlsym(rtld_default(), c"enif_raise_exception")
+                let make_atom_fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_atom")
+                let get_atom_len_fp = LibcAlloc.dlsym(rtld_default(), c"enif_get_atom_length")
+                let get_atom_fp = LibcAlloc.dlsym(rtld_default(), c"enif_get_atom")
+                let make_new_atom_len_fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_new_atom_len")
+                let make_existing_atom_len_fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_existing_atom_len")
+                let inspect_binary_fp = LibcAlloc.dlsym(rtld_default(), c"enif_inspect_binary")
+                let make_new_binary_fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_new_binary")
+                let get_tuple_fp = LibcAlloc.dlsym(rtld_default(), c"enif_get_tuple")
+                let make_tuple_fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_tuple_from_array")
+                let get_list_len_fp = LibcAlloc.dlsym(rtld_default(), c"enif_get_list_length")
+                let get_list_cell_fp = LibcAlloc.dlsym(rtld_default(), c"enif_get_list_cell")
+                let make_list_fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_list_from_array")
+                let is_map_fp = LibcAlloc.dlsym(rtld_default(), c"enif_is_map")
+                let get_map_size_fp = LibcAlloc.dlsym(rtld_default(), c"enif_get_map_size")
+                let make_new_map_fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_new_map")
+                let make_map_arrays_fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_map_from_arrays")
+                let map_iter_create_fp = LibcAlloc.dlsym(rtld_default(), c"enif_map_iterator_create")
+                let map_iter_destroy_fp = LibcAlloc.dlsym(rtld_default(), c"enif_map_iterator_destroy")
+                let map_iter_get_pair_fp = LibcAlloc.dlsym(rtld_default(), c"enif_map_iterator_get_pair")
+                let map_iter_next_fp = LibcAlloc.dlsym(rtld_default(), c"enif_map_iterator_next")
+                let init_rt_fp = LibcAlloc.dlsym(rtld_default(), c"enif_init_resource_type")
+                let alloc_res_fp = LibcAlloc.dlsym(rtld_default(), c"enif_alloc_resource")
+                let release_res_fp = LibcAlloc.dlsym(rtld_default(), c"enif_release_resource")
+                let make_res_fp = LibcAlloc.dlsym(rtld_default(), c"enif_make_resource")
+                let get_res_fp = LibcAlloc.dlsym(rtld_default(), c"enif_get_resource")
+                let mtx_create_fp = LibcAlloc.dlsym(rtld_default(), c"enif_mutex_create")
+                let mtx_destroy_fp = LibcAlloc.dlsym(rtld_default(), c"enif_mutex_destroy")
+                let mtx_lock_fp = LibcAlloc.dlsym(rtld_default(), c"enif_mutex_lock")
+                let mtx_unlock_fp = LibcAlloc.dlsym(rtld_default(), c"enif_mutex_unlock")
+                let consume_timeslice_fp = LibcAlloc.dlsym(rtld_default(), c"enif_consume_timeslice")
+                let thread_type_fp = LibcAlloc.dlsym(rtld_default(), c"enif_thread_type")
 
                 if get_long_fp == 0u64 || make_long_fp == 0u64 || make_int_fp == 0u64
                     || get_double_fp == 0u64 || make_double_fp == 0u64
@@ -1193,7 +1197,7 @@ defmodule Hema.Codegen do
                   let bx = std.ffi.Ptr.from_raw<#{r.box_type}>(obj_ptr.raw()).read()
       #{call_dtor}
                   if bx.mtx != 0u64 {
-                      let destroy_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_mutex_destroy")
+                      let destroy_fp = LibcAlloc.dlsym(rtld_default(), c"enif_mutex_destroy")
                       if destroy_fp != 0u64 {
                           ErtsCall.mutex_destroy(destroy_fp, bx.mtx)
                       }
