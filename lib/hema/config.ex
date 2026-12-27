@@ -14,6 +14,7 @@ defmodule Hema.Config do
     :rt_prefix,
     :load_from,
     :nifs,
+    resources: [],
     mode: :release,
     blood: :system,
     env: [],
@@ -35,6 +36,7 @@ defmodule Hema.Config do
           rt_prefix: String.t() | nil,
           load_from: {atom(), String.t()},
           nifs: list() | nil,
+          resources: list(),
           mode: mode(),
           blood: blood_spec(),
           env: [{String.t(), String.t()}],
@@ -97,6 +99,11 @@ defmodule Hema.Config do
     validate_load_data!(load_data, load_data_fun)
 
     nifs = Keyword.get(merged, :nifs)
+    resources = Keyword.get(merged, :resources, [])
+
+    unless is_list(resources) do
+      raise ArgumentError, "Hema :resources must be a list, got: #{inspect(resources)}"
+    end
 
     %__MODULE__{
       otp_app: otp_app,
@@ -106,6 +113,7 @@ defmodule Hema.Config do
       rt_prefix: rt_prefix,
       load_from: load_from,
       nifs: nifs,
+      resources: resources,
       mode: mode,
       blood: blood,
       env: Keyword.get(merged, :env, []),

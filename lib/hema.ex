@@ -8,18 +8,20 @@ defmodule Hema do
         use Hema,
           otp_app: :my_app,
           package: :my_native,
+          resources: [
+            {:counter, blood_type: "my_native.state.Counter", dtor: "my_native.state.counter_dtor"}
+          ],
           nifs: [
             {:identity, 1, kind: :identity},
             {:add, 2, blood: "my_native.ops.add_i64", args: [:i64, :i64], returns: :i64, fails: :overflow}
           ]
       end
 
-  When `nifs:` is provided, Hema generates a pure-Blood registration and nested-`@c_fn`
-  trap-firewall file (`hema_nif_gen.blood`) inside the Blood package, compiles it
-  incrementally via `blood build --emit cdylib`, defines the Elixir NIF stubs
-  (`:erlang.nif_error(:nif_not_loaded)`), and injects `@on_load` to load the `.so`.
-
-  When `nifs:` is omitted, Hema compiles and loads the package's handwritten Blood `nif_init`.
+  When `nifs:` is provided, Hema introspects Blood effect rows (`Hema.Effects`),
+  generates a pure-Blood registration and nested-`@c_fn` trap-firewall file
+  (`hema_nif_gen.blood`) inside the Blood package, compiles it incrementally via
+  `blood build --emit cdylib`, defines Elixir NIF stubs (`:erlang.nif_error(:nif_not_loaded)`),
+  and injects `@on_load` to load the `.so`.
   """
 
   defmacro __using__(opts) do
@@ -37,6 +39,7 @@ defmodule Hema do
       @hema_load_data hema_config.load_data
       @hema_load_data_fun hema_config.load_data_fun
       @hema_nifs hema_config.nifs
+      @hema_resources hema_config.resources
 
       @before_compile Hema
     end
@@ -47,6 +50,7 @@ defmodule Hema do
     load_data = Module.get_attribute(env.module, :hema_load_data)
     load_data_fun = Module.get_attribute(env.module, :hema_load_data_fun)
     nifs = Module.get_attribute(env.module, :hema_nifs)
+    resources = Module.get_attribute(env.module, :hema_resources) || []
 
     load_data_ast =
       case {load_data, load_data_fun} do
@@ -60,7 +64,7 @@ defmodule Hema do
     stub_asts =
       if is_list(nifs) do
         nifs
-        |> Hema.Codegen.normalize_nifs!()
+        |> Hema.Codegen.normalize_nifs!(resources)
         |> Enum.reject(fn %{name: name, arity: arity} ->
           Module.defines?(env.module, {name, arity})
         end)

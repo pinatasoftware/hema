@@ -1,0 +1,112 @@
+/// Pure Blood operations for M3 core types, BEAM resources, cooperative timeslicing,
+/// and effect-aware I/O scheduling. Zero ERTS imports, zero `std.Unsafe`, zero C code.
+namespace hema_types.ops
+
+pub fn negate_bool(b: bool) -> bool {
+    !b
+}
+
+pub fn scale_f64(x: f64, factor: f64) -> f64 {
+    x * factor
+}
+
+pub fn echo_atom(name: str) -> str {
+    name.clone()
+}
+
+pub fn xor_binary(data: Vec<u8>, key: i64) -> Vec<u8> {
+    let k = (key & 0xffi64).to_u8()
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    for b in data {
+        out.push(b ^ k)
+    }
+    out
+}
+
+pub fn greet_utf8(name: str) -> str {
+    "Hello, ${name}!"
+}
+
+pub fn transform_tuple(t: (str, i64, bool)) -> (str, i64, bool) {
+    let label = "${t.0}:ok"
+    (label, t.1 * 2i64, !t.2)
+}
+
+pub fn double_list(xs: Vec<i64>) -> Vec<i64> {
+    let out: Vec<i64> = Vec.with_capacity(xs.len())
+    for x in xs {
+        out.push(x * 2i64)
+    }
+    out
+}
+
+pub fn map_increment(m: Map<str, i64>, delta: i64) -> Map<str, i64> {
+    let out: Map<str, i64> = Map.new()
+    for k in m.keys_view() {
+        let .Some(v) = m.get_view(k) else { continue }
+        out.insert(k.clone(), v + delta)
+    }
+    out
+}
+
+// ---- BEAM Resource state & destructor ----
+
+@derive(Copy)
+@repr(C)
+pub struct Counter {
+    pub value: i64
+    pub tag: i64
+}
+
+pub fn counter_new(initial: i64, tag: i64) -> Counter {
+    Counter { value: initial, tag: tag }
+}
+
+pub fn counter_add(mut c: Counter, delta: i64) -> i64 fails { std.Overflow } {
+    c.value = std.i64.checked_add(c.value, delta)?
+    c.value
+}
+
+pub fn counter_get(c: Counter) -> i64 {
+    c.value
+}
+
+pub fn counter_dtor(c: Counter) needs { std.sys.Stdio } {
+    if c.tag > 0i64 {
+        std.sys.Stdio.eprintln("HEMA_COUNTER_DTOR:${c.tag}")
+    }
+}
+
+// ---- Cooperative timeslicing & CPU / I/O scheduling ----
+
+/// Pure cooperative loop that reports how many times `enif_consume_timeslice` signaled yield.
+pub fn cooperative_work(chunks: i64, consume_slice: i32 -> bool) -> i64 {
+    let yielded: i64 = 0i64
+    let i: i64 = 0i64
+    while i < chunks {
+        if consume_slice(25i32) {
+            yielded = yielded + 1i64
+        }
+        i = i + 1i64
+    }
+    yielded
+}
+
+/// Pure CPU-bound computation (no I/O effects) explicitly scheduled on `:dirty_cpu`.
+pub fn pure_cpu_sum(n: i64) -> i64 {
+    let acc: i64 = 0i64
+    let i: i64 = 1i64
+    while i <= n {
+        acc = acc + i
+        i = i + 1i64
+    }
+    acc
+}
+
+/// Effect-bearing filesystem I/O function (`needs { std.sys.Fs }`).
+/// With `schedule: :auto`, `Hema.Effects` statically detects `std.sys.Fs` and
+/// schedules this NIF on BEAM's dirty I/O scheduler (`ERL_NIF_DIRTY_JOB_IO_BOUND`).
+pub fn file_byte_count(path: str) -> i64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    bytes.len().to_i64()
+}

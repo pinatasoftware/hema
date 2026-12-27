@@ -3,12 +3,12 @@ defmodule Hema.Compiler do
   Incremental Blood `cdylib` builder for `use Hema`.
 
   Computes a SHA-256 fingerprint over Blood sources, manifests, build mode, `--rt-prefix`,
-  and active Blood toolchain version. Skips invoking `blood build` when the artifact and
-  fingerprint are already up to date, and replaces shared libraries atomically (unlink +
-  rename) on rebuild.
+  and active Blood toolchain version. When `nifs:` is configured, also runs effect-aware
+  signature introspection (`Hema.Effects`) and pure-Blood registration code generation
+  (`Hema.Codegen`).
   """
 
-  alias Hema.{Codegen, Config}
+  alias Hema.{Codegen, Config, Effects}
 
   @type compile_status :: :compiled | :cached | :skipped
 
@@ -26,16 +26,17 @@ defmodule Hema.Compiler do
       {:skipped, config}
     else
       ensure_package_dir!(package_dir, config.package)
+      blood_bin = resolve_blood_binary!(config.blood)
+      blood_version = query_blood_version!(blood_bin)
 
       if config.nifs != nil do
-        Codegen.write_if_changed!(config, package_dir)
+        analyses = introspect_effects(blood_bin, package_dir, config.nifs, config.resources)
+        Codegen.write_if_changed!(config, package_dir, analyses)
       end
 
       source_files = collect_source_files(package_dir)
       config = %{config | external_resources: source_files}
 
-      blood_bin = resolve_blood_binary!(config.blood)
-      blood_version = query_blood_version!(blood_bin)
       target_path = Config.artifact_path(config, root)
       fp_path = fingerprint_path(config.package)
       current_fp = compute_fingerprint(package_dir, source_files, config, blood_version, target_path)
@@ -63,7 +64,7 @@ defmodule Hema.Compiler do
 
     hasher =
       hasher
-      |> :crypto.hash_update("hema-fp-v1\0")
+      |> :crypto.hash_update("hema-fp-v2\0")
       |> :crypto.hash_update("#{config.package}\0")
       |> :crypto.hash_update("#{config.mode}\0")
       |> :crypto.hash_update("#{config.rt_prefix || ""}\0")
@@ -97,6 +98,23 @@ defmodule Hema.Compiler do
     package_dir
     |> walk_blood_files()
     |> Enum.sort()
+  end
+
+  defp introspect_effects(blood_bin, package_dir, nifs, resources) do
+    specs = Codegen.normalize_nifs!(nifs, resources)
+    res_specs = Codegen.normalize_resources!(resources)
+
+    nif_fns = specs |> Enum.filter(&(&1.kind == :typed)) |> Enum.map(& &1.blood)
+    dtor_fns = res_specs |> Enum.map(& &1.dtor) |> Enum.reject(&is_nil/1)
+
+    (nif_fns ++ dtor_fns)
+    |> Enum.uniq()
+    |> Enum.reduce(%{}, fn blood_fn, acc ->
+      case Effects.inspect_function(blood_bin, package_dir, blood_fn) do
+        {:ok, analysis} -> Map.put(acc, blood_fn, analysis)
+        {:error, _reason} -> acc
+      end
+    end)
   end
 
   defp walk_blood_files(dir) do
