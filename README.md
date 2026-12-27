@@ -1,5 +1,8 @@
 # Hema
 
+[![CI](https://github.com/pinatasoftware/hema/actions/workflows/ci.yml/badge.svg)](https://github.com/pinatasoftware/hema/actions/workflows/ci.yml)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-blue.svg)](LICENSE)
+
 **Pure Blood NIFs for the BEAM (Erlang & Elixir).**
 
 Hema lets you write native functions in the [Blood](https://github.com/anomalyco/blood) programming language and load them directly into the BEAM from Mix—with **zero C/C++ shims, zero generated C glue, and no intermediate native runtimes**.
