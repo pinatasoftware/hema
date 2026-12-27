@@ -18,6 +18,22 @@ Application code stays in idiomatic, typed Blood unaware of ERTS internals. Hema
 
 ---
 
+## Installation
+
+Add `hema` to your dependencies in `mix.exs`:
+
+```elixir
+def deps do
+  [
+    {:hema, github: "pinatasoftware/hema"}
+  ]
+end
+```
+
+Install the [Blood](https://github.com/anomalyco/blood/releases) compiler (`0.0.24` or compatible) so `blood` is available in `PATH` (or configure `blood: {:bin, "/path/to/blood"}` in `use Hema`). When using precompiled artifacts (`skip_compilation?: true`), the Blood compiler is not required.
+
+---
+
 ## Quick Start
 
 ### 1. Write pure Blood logic (`native/my_calc/ops.blood`)

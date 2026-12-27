@@ -100,7 +100,7 @@ All facts below were verified directly against the installed `blood 0.0.24` tool
 
 ## 3. OTP 29.1.1 (ERTS 17.1) NIF Contract (Linux `x86_64`)
 
-Verified directly from `/home/rice/.local/share/mise/installs/erlang/29.1.1/erts-17.1/include/{erl_nif.h,erl_nif_api_funcs.h,erl_drv_nif.h,erl_int_sizes_config.h}` and `nm -D beam.smp`:
+Verified directly from `<ERL_ROOT>/erts-17.1/include/{erl_nif.h,erl_nif_api_funcs.h,erl_drv_nif.h,erl_int_sizes_config.h}` and `nm -D beam.smp`:
 
 - **NIF interface version:** `2.18` (`ERL_NIF_MAJOR_VERSION = 2`, `ERL_NIF_MINOR_VERSION = 18`).
 - **Minimum ERTS version:** `"erts-14.0"`.
@@ -126,7 +126,7 @@ Verified directly from `/home/rice/.local/share/mise/installs/erlang/29.1.1/erts
 ```
 Elixir (Mix + ExUnit)
  ├── mix.exs (custom Mix compiler :hema_blood -> runs `blood build --emit cdylib`)
- ├── lib/hema/native.ex (@on_load -> :erlang.load_nif/2; stubs raise :nif_not_loaded)
+ ├── test/support/native.ex (@on_load -> :erlang.load_nif/2; stubs raise :nif_not_loaded)
  └── priv/native/libhema_native.so  (compiled directly from Blood, zero C code)
         │
         ├── @export("nif_init")          [native/hema_native/erts.blood — private low-level ABI]
