@@ -3,7 +3,7 @@
 /priv/native/*.so
 /priv/native/*.dylib
 /priv/native/*.dll
-/native/hema_native/.blood/
-/native/hema_native/.blood-store/
+/native/*/.blood/
+/native/*/.blood-store/
 *.beam
 erl_crash.dump

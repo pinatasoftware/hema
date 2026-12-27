@@ -12,6 +12,9 @@ defmodule Hema.NativeTest do
         System.cmd(
           "timeout",
           [
+            "--foreground",
+            "-k",
+            "2s",
             "15s",
             "elixir",
             "-pa",

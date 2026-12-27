@@ -1,8 +1,9 @@
-/// Private low-level ERTS NIF ABI bridge for Hema M0.
+/// Private low-level ERTS NIF ABI bridge for Hema.
 ///
 /// All raw pointer operations, `std.Unsafe`, `@indirect` calls, dynamic symbol
-/// resolution (`dlsym`), and ERTS struct layouts are strictly confined here.
-/// Application logic lives in `hema_native.math` and never sees ERTS types.
+/// resolution (`dlsym`), nested `@c_fn` trap interception, and ERTS struct layouts
+/// are strictly confined here. Application logic lives in `hema_native.math` and
+/// never sees ERTS types.
 namespace hema_native.erts
 
 // OTP 29.1.1 / ERTS 17.1 NIF ABI constants (verified against erl_nif.h on Linux x86_64).
@@ -48,20 +49,48 @@ pub struct ErlNifEntry {
 priv struct ErtsApi {
     enif_get_long: u64
     enif_make_long: u64
+    enif_make_int: u64
     enif_make_badarg: u64
+    enif_raise_exception: u64
+    enif_make_atom: u64
+    enif_make_new_binary: u64
+    enif_make_tuple_from_array: u64
+}
+
+/// Result carrier for the inner guarded `add_i64` body.
+@derive(Copy)
+@repr(C)
+priv struct AddResult {
+    ok: i32
+    value: i64
 }
 
 priv shareable extern service LibcAlloc {
     fn calloc(count: std.ffi.CSize, size: std.ffi.CSize) -> u64 = "calloc";
     fn free(ptr: u64) = "free";
     fn dlsym(handle: u64, symbol: std.ffi.CStr) -> u64 = "dlsym";
+    fn strlen(s: std.ffi.Ptr<u8>) -> std.ffi.CSize = "strlen";
+}
+
+priv shareable extern service BloodRtHooks {
+    fn last_trap_code() -> i32 = "blood_last_trap_code";
+    fn last_trap_msg() -> Option<std.ffi.Ptr<u8>> = "blood_last_trap_msg";
+    fn cdylib_last_trap() -> i32 = "blood_cdylib_last_trap";
 }
 
 priv shareable extern service ErtsCall {
     @indirect fn priv_data(fp: u64, env: u64) -> u64;
     @indirect fn get_long(fp: u64, env: u64, term: u64, mut out: std.ffi.CLong) -> i32;
     @indirect fn make_long(fp: u64, env: u64, value: std.ffi.CLong) -> u64;
+    @indirect fn make_int(fp: u64, env: u64, value: i32) -> u64;
     @indirect fn make_badarg(fp: u64, env: u64) -> u64;
+    @indirect fn raise_exception(fp: u64, env: u64, reason: u64) -> u64;
+    @indirect fn make_atom(fp: u64, env: u64, name: std.ffi.CStr) -> u64;
+    @indirect fn make_new_binary(fp: u64, env: u64, size: std.ffi.CSize, mut term_out: u64) -> u64;
+    @indirect fn make_tuple_from_array(fp: u64, env: u64, arr: std.ffi.Ptr<u64>, cnt: u32) -> u64;
+
+    // Indirect invocation into inner `@c_fn` so execution crosses Blood's nested `_setjmp` firewall.
+    @indirect fn run_add_body(fp: u64, a: i64, b: i64, mut out: AddResult) -> i32;
 }
 
 priv shareable extern service NifSymbols {
@@ -69,6 +98,7 @@ priv shareable extern service NifSymbols {
     @c_symbol("hema_nif_unload") fn unload() -> std.ffi.CFn<u64>;
     @c_symbol("hema_nif_identity") fn identity() -> std.ffi.CFn<u64>;
     @c_symbol("hema_nif_add") fn add() -> std.ffi.CFn<u64>;
+    @c_symbol("hema_nif_add_inner") fn add_inner() -> std.ffi.CFn<u64>;
 }
 
 priv fn cstr_ptr(s: std.ffi.CStr) -> std.ffi.Ptr<u8> needs { std.Unsafe } {
@@ -89,6 +119,56 @@ priv fn load_erts_api(env_raw: u64) -> Option<ErtsApi> needs { std.Unsafe, LibcA
     .Some(std.ffi.Ptr.from_raw<ErtsApi>(api_raw).read())
 }
 
+/// Translates a caught Blood trap into a valid BEAM exception `{:blood_trap, code, msg_binary}`
+/// so `0` (`THE_NON_VALUE`) is never returned to BEAM.
+priv fn raise_blood_trap(api: ErtsApi, env_raw: u64, code: i32) -> u64
+    needs { std.Unsafe, LibcAlloc, BloodRtHooks, ErtsCall }
+{
+    let tag_term = ErtsCall.make_atom(api.enif_make_atom, env_raw, c"blood_trap")
+    let code_term = ErtsCall.make_int(api.enif_make_int, env_raw, code)
+    let msg_term: u64 = match BloodRtHooks.last_trap_msg() {
+        .Some(msg_ptr) => {
+            let msg_len = LibcAlloc.strlen(msg_ptr).to_u64()
+            let bin_term: u64 = 0u64
+            let dst_raw = ErtsCall.make_new_binary(
+                api.enif_make_new_binary,
+                env_raw,
+                std.ffi.CSize.from_u64(msg_len),
+                mut bin_term,
+            )
+            if dst_raw != 0u64 {
+                let dst = std.ffi.MutPtr.from_raw<u8>(dst_raw)
+                let i: u64 = 0u64
+                while i < msg_len {
+                    dst.write_at(i, msg_ptr.read_at(i))
+                    i = i + 1u64
+                }
+                bin_term
+            } else {
+                ErtsCall.make_atom(api.enif_make_atom, env_raw, c"oom")
+            }
+        }
+        .None => ErtsCall.make_atom(api.enif_make_atom, env_raw, c"no_message")
+    }
+
+    let arr_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(3u64), std.ffi.CSize.from_u64(8u64))
+    if arr_raw == 0u64 {
+        return ErtsCall.raise_exception(api.enif_raise_exception, env_raw, tag_term)
+    }
+    let arr_mut = std.ffi.MutPtr.from_raw<u64>(arr_raw)
+    arr_mut.write_at(0u64, tag_term)
+    arr_mut.write_at(1u64, code_term)
+    arr_mut.write_at(2u64, msg_term)
+    let tuple_term = ErtsCall.make_tuple_from_array(
+        api.enif_make_tuple_from_array,
+        env_raw,
+        std.ffi.Ptr.as_const(arr_mut),
+        3u32,
+    )
+    LibcAlloc.free(arr_raw)
+    ErtsCall.raise_exception(api.enif_raise_exception, env_raw, tuple_term)
+}
+
 /// BEAM NIF `load` callback: resolves real LP64 ERTS symbols once into `priv_data`.
 @c_fn("hema_nif_load")
 priv fn hema_nif_load(
@@ -104,8 +184,17 @@ priv fn hema_nif_load(
             // are header macros aliasing enif_get_long/enif_make_long.
             let get_long_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_get_long")
             let make_long_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_long")
+            let make_int_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_int")
             let make_badarg_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_badarg")
-            if get_long_fp == 0u64 || make_long_fp == 0u64 || make_badarg_fp == 0u64 {
+            let raise_exception_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_raise_exception")
+            let make_atom_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_atom")
+            let make_new_binary_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_new_binary")
+            let make_tuple_fp = LibcAlloc.dlsym(RTLD_DEFAULT, c"enif_make_tuple_from_array")
+
+            if get_long_fp == 0u64 || make_long_fp == 0u64 || make_int_fp == 0u64
+                || make_badarg_fp == 0u64 || raise_exception_fp == 0u64
+                || make_atom_fp == 0u64 || make_new_binary_fp == 0u64 || make_tuple_fp == 0u64
+            {
                 return 1i32
             }
 
@@ -118,7 +207,12 @@ priv fn hema_nif_load(
                 ErtsApi {
                     enif_get_long: get_long_fp,
                     enif_make_long: make_long_fp,
+                    enif_make_int: make_int_fp,
                     enif_make_badarg: make_badarg_fp,
+                    enif_raise_exception: raise_exception_fp,
+                    enif_make_atom: make_atom_fp,
+                    enif_make_new_binary: make_new_binary_fp,
+                    enif_make_tuple_from_array: make_tuple_fp,
                 },
             )
             priv_slot.write(api_raw)
@@ -136,6 +230,21 @@ priv fn hema_nif_unload(
     provide { LibcAlloc } {
         if priv_data is .Some(p) {
             LibcAlloc.free(p.raw())
+        }
+    }
+}
+
+/// Inner guarded body for `add/2`, invoked indirectly through its `@c_fn` trap firewall.
+@c_fn("hema_nif_add_inner")
+priv fn hema_nif_add_inner(a: i64, b: i64, mut out: AddResult) -> i32 {
+    try {
+        let sum = hema_native.math.add_i64(a, b)?
+        out = AddResult { ok: 1i32, value: sum }
+        1i32
+    } catch {
+        std.Overflow => {
+            out = AddResult { ok: 0i32, value: 0i64 }
+            0i32
         }
     }
 }
@@ -161,8 +270,9 @@ priv fn hema_nif_identity(
     }
 }
 
-/// `Hema.Native.add/2`: decodes two signed 64-bit integers, delegates to `hema_native.math.add_i64`,
-/// and converts invalid arguments, out-of-range operands, or i64 overflow into BEAM `badarg`.
+/// `Hema.Native.add/2`: decodes two signed 64-bit integers, invokes `hema_native.math.add_i64`
+/// behind a nested `@c_fn` trap firewall, and converts invalid arguments, out-of-range operands,
+/// or i64 overflow into BEAM `badarg` (and any unexpected Blood trap into `{:blood_trap, code, msg}`).
 @c_fn("hema_nif_add")
 priv fn hema_nif_add(
     env: Option<std.ffi.Ptr<u8>>,
@@ -170,7 +280,7 @@ priv fn hema_nif_add(
     argv: Option<std.ffi.Ptr<u64>>,
 ) -> u64 {
     provide { std.Unsafe } {
-        provide { LibcAlloc, ErtsCall } {
+        provide { LibcAlloc, BloodRtHooks, ErtsCall, NifSymbols } {
             let .Some(env_ptr) = env else { return 0u64 }
             let env_raw = env_ptr.raw()
 
@@ -198,15 +308,18 @@ priv fn hema_nif_add(
                 return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
             }
 
-            let a = raw_a.to_i64()
-            let b = raw_b.to_i64()
-
-            try {
-                let sum = hema_native.math.add_i64(a, b)?
-                ErtsCall.make_long(api.enif_make_long, env_raw, std.ffi.CLong.from_i64(sum))
-            } catch {
-                std.Overflow => ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+            let res = AddResult { ok: 0i32, value: 0i64 }
+            let inner_fp = NifSymbols.add_inner().raw()
+            let _ = ErtsCall.run_add_body(inner_fp, raw_a.to_i64(), raw_b.to_i64(), mut res)
+            if BloodRtHooks.cdylib_last_trap() != 0i32 {
+                return raise_blood_trap(api, env_raw, BloodRtHooks.last_trap_code())
             }
+
+            if res.ok == 0i32 {
+                return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+            }
+
+            ErtsCall.make_long(api.enif_make_long, env_raw, std.ffi.CLong.from_i64(res.value))
         }
     }
 }
@@ -221,6 +334,8 @@ pub fn nif_init() -> Option<std.ffi.Ptr<u8>> {
         hema_nif_unload(.None, .None)
         let _ = hema_nif_identity(.None, 0i32, .None)
         let _ = hema_nif_add(.None, 0i32, .None)
+        let dummy = AddResult { ok: 0i32, value: 0i64 }
+        let _ = hema_nif_add_inner(0i64, 0i64, mut dummy)
     }
 
     provide { std.Unsafe } {

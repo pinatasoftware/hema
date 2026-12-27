@@ -1,4 +1,4 @@
-/// Pure-Blood BEAM NIF library for Hema M0 (zero C sources).
+/// Pure-Blood BEAM NIF library for Hema (zero C sources).
 Package {
     name: "hema_native"
     src: "."
@@ -10,6 +10,10 @@ Package {
             "calloc",
             "free",
             "dlsym",
+            "strlen",
+            "blood_last_trap_code",
+            "blood_last_trap_msg",
+            "blood_cdylib_last_trap",
             "nif_init",
             "hema_nif_*",
         ]

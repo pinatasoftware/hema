@@ -1,17 +1,18 @@
 defmodule Mix.Tasks.Compile.HemaBlood do
   @moduledoc """
-  Mix compiler task that builds Hema's pure-Blood NIF shared library (`--emit cdylib`)
-  directly into `priv/native/libhema_native.so`.
+  Mix compiler task that builds Hema's pure-Blood NIF shared libraries (`--emit cdylib`)
+  directly into `priv/native/`.
+
+  - Always builds `native/hema_native` -> `priv/native/libhema_native.so`.
+  - In `:test` environment, also builds `native/hema_safety_probe` with
+    `--rt-prefix hema_probe` -> `priv/native/libhema_safety_probe.so`.
 
   Any missing toolchain or Blood compilation error fails the Mix build immediately.
   """
 
   use Mix.Task.Compiler
 
-  @native_dir "native/hema_native"
-  @package_name "hema_native"
   @priv_native_dir "priv/native"
-  @artifact_name "libhema_native.so"
 
   @impl true
   def run(_args) do
@@ -20,29 +21,74 @@ defmodule Mix.Tasks.Compile.HemaBlood do
         Mix.raise("Blood compiler (`blood`) not found in PATH")
 
     root = File.cwd!()
-    native_path = Path.join(root, @native_dir)
     priv_dir = Path.join(root, @priv_native_dir)
-    target_path = Path.join(priv_dir, @artifact_name)
-    tmp_path = target_path <> ".tmp"
-
     File.mkdir_p!(priv_dir)
+
+    targets = build_targets()
+
+    Enum.each(targets, fn %{dir: dir, package: pkg, artifact: artifact, rt_prefix: rt_prefix} ->
+      compile_package(blood_bin, Path.join(root, dir), pkg, Path.join(priv_dir, artifact), rt_prefix)
+    end)
+
+    Mix.Project.build_structure()
+    {:ok, []}
+  end
+
+  @impl true
+  def clean do
+    root = File.cwd!()
+    priv_dir = Path.join(root, @priv_native_dir)
+
+    for artifact <- ["libhema_native.so", "libhema_safety_probe.so"] do
+      File.rm(Path.join(priv_dir, artifact))
+    end
+
+    :ok
+  end
+
+  defp build_targets do
+    base = [
+      %{
+        dir: "native/hema_native",
+        package: "hema_native",
+        artifact: "libhema_native.so",
+        rt_prefix: nil
+      }
+    ]
+
+    if Mix.env() == :test do
+      base ++
+        [
+          %{
+            dir: "native/hema_safety_probe",
+            package: "hema_safety_probe",
+            artifact: "libhema_safety_probe.so",
+            rt_prefix: "hema_probe"
+          }
+        ]
+    else
+      base
+    end
+  end
+
+  defp compile_package(blood_bin, native_path, package_name, target_path, rt_prefix) do
+    tmp_path = target_path <> ".tmp"
     File.rm(tmp_path)
 
-    Mix.shell().info("Compiling Blood NIF #{@package_name} (--emit cdylib --release)...")
+    args = ["build", package_name, "--emit", "cdylib", "--release"]
+    args = if rt_prefix, do: args ++ ["--rt-prefix", rt_prefix], else: args
+    args = args ++ ["-o", tmp_path]
+
+    Mix.shell().info("Compiling Blood NIF #{package_name} (#{Enum.join(args, " ")})...")
 
     {output, status} =
-      System.cmd(
-        blood_bin,
-        ["build", @package_name, "--emit", "cdylib", "--release", "-o", tmp_path],
-        cd: native_path,
-        stderr_to_stdout: true
-      )
+      System.cmd(blood_bin, args, cd: native_path, stderr_to_stdout: true)
 
     if status != 0 do
       File.rm(tmp_path)
 
       Mix.raise("""
-      Blood NIF compilation failed (exit status #{status}):
+      Blood NIF compilation failed for #{package_name} (exit status #{status}):
       #{output}
       """)
     end
@@ -55,15 +101,5 @@ defmodule Mix.Tasks.Compile.HemaBlood do
     # running processes are never overwritten in place.
     File.rm(target_path)
     File.rename!(tmp_path, target_path)
-
-    Mix.Project.build_structure()
-    {:ok, []}
-  end
-
-  @impl true
-  def clean do
-    target_path = Path.join([File.cwd!(), @priv_native_dir, @artifact_name])
-    File.rm(target_path)
-    :ok
   end
 end

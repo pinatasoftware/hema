@@ -1,0 +1,68 @@
+/// Pure Blood workload and controlled trap triggers for M1 safety experiments.
+///
+/// Intentionally unaware of ERTS, `std.Unsafe`, or raw pointers.
+namespace hema_safety_probe.work
+
+/// Allocates a temporary buffer on Blood's heap/arena and returns a deterministic checksum.
+pub fn arena_checksum(n: i64) -> i64 {
+    let count: u64 = if n <= 0i64 { 1u64 } else if n > 4096i64 { 4096u64 } else { n.to_u64() }
+    provide { std.mem.Arena } {
+        let buf: Vec<u8> = Vec.with_capacity(count)
+        let i: u64 = 0u64
+        while i < count {
+            buf.push(((i * 31u64 + 7u64) & 0xffu64).to_u8())
+            i = i + 1u64
+        }
+        let acc: u64 = 0u64
+        for b in buf {
+            acc = (acc * 131u64 + b.to_u64()) & 0x0000_ffff_ffff_ffffu64
+        }
+        acc.to_i64()
+    }
+}
+
+/// Triggers a specific Blood runtime trap based on `kind`:
+/// - 0: returns 777 normally (no trap)
+/// - 1: integer_overflow (`i64.MAX + 1`)
+/// - 2: division_by_zero (`1 / 0`)
+/// - 3: bounds_check (`v[10]` on len 2)
+/// - 4: assertion_failed (`assert false`)
+/// - 5: allocates on Blood's Arena + Vec, then triggers `integer_overflow`
+pub fn controlled_trap(kind: i64) -> i64 {
+    if kind == 0i64 {
+        return 777i64
+    }
+    if kind == 1i64 {
+        let x = std.i64.black_box(std.i64.MAX)
+        let y = std.i64.black_box(1i64)
+        return x + y
+    }
+    if kind == 2i64 {
+        let a = std.i64.black_box(1i64)
+        let b = std.i64.black_box(0i64)
+        return a / b
+    }
+    if kind == 3i64 {
+        let v: Vec<i64> = [10i64, 20i64]
+        let idx = std.u64.black_box(10u64)
+        return v[idx]
+    }
+    if kind == 4i64 {
+        let cond = std.i64.black_box(kind) == 0i64
+        assert cond
+        return 0i64
+    }
+    if kind == 5i64 {
+        let _ = arena_checksum(256i64)
+        provide { std.mem.Arena } {
+            let v: Vec<u8> = Vec.with_capacity(512u64)
+            for i in 0u64..512u64 {
+                v.push((i & 0xffu64).to_u8())
+            }
+            let x = std.i64.black_box(std.i64.MAX)
+            let y = std.i64.black_box(v.len().to_i64())
+            return x + y
+        }
+    }
+    kind
+}

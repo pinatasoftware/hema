@@ -1,0 +1,31 @@
+/// M1 runtime safety probe package for Hema (pure Blood, zero C sources).
+///
+/// Built with `--emit cdylib --rt-prefix hema_probe` during tests to empirically verify:
+/// - unguarded vs nested-`@c_fn`-guarded Blood traps on BEAM,
+/// - foreign-thread arena adoption and `blood_thread_enter`/`leave`,
+/// - normal vs dirty CPU vs dirty I/O schedulers,
+/// - NIF reload/upgrade refusal and `unload` lifecycle,
+/// - coexistence of two independent Blood `cdylib` NIFs in one BEAM VM.
+Package {
+    name: "hema_safety_probe"
+    src: "."
+    toolchain: "0.0.24"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "@indirect",
+            "calloc",
+            "free",
+            "dlsym",
+            "write",
+            "strlen",
+            "blood_thread_enter",
+            "blood_thread_leave",
+            "blood_last_trap_code",
+            "blood_last_trap_msg",
+            "blood_cdylib_last_trap",
+            "nif_init",
+            "hema_probe_*",
+        ]
+    }
+}

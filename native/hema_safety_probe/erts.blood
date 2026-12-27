@@ -1,0 +1,470 @@
+/// Private low-level ERTS NIF bridge for M1 runtime safety probes.
+///
+/// Tests:
+/// 1. Unguarded Blood trap returning 0 (THE_NON_VALUE) to BEAM (disposable VM only!).
+/// 2. Nested `@c_fn` trap firewall catching Blood traps inside Blood and raising
+///    `{:blood_trap, code, msg_binary}` via `enif_raise_exception`.
+/// 3. Foreign-thread arena allocations across normal, dirty CPU, and dirty I/O schedulers.
+/// 4. Explicit `blood_thread_enter` / `blood_thread_leave` lifecycle.
+/// 5. Unload callback execution trace (optional stderr marker when `load_info == 1`).
+namespace hema_safety_probe.erts
+
+priv const ERL_NIF_MAJOR_VERSION: i32 = 2i32
+priv const ERL_NIF_MINOR_VERSION: i32 = 18i32
+priv const ERL_NIF_DIRTY_NIF_OPTION: u32 = 1u32
+priv const SIZEOF_ERL_NIF_RESOURCE_TYPE_INIT: u64 = 40u64
+
+priv const ERL_NIF_DIRTY_JOB_CPU_BOUND: u32 = 1u32
+priv const ERL_NIF_DIRTY_JOB_IO_BOUND: u32 = 2u32
+
+priv const RTLD_DEFAULT: u64 = 0u64
+
+@derive(Copy)
+@repr(C)
+pub struct ErlNifFunc {
+    priv name: std.ffi.Ptr<u8>
+    priv arity: u32
+    priv fptr: std.ffi.CFn<u64>
+    priv flags: u32
+}
+
+@derive(Copy)
+@repr(C)
+pub struct ErlNifEntry {
+    priv major: i32
+    priv minor: i32
+    priv name: std.ffi.Ptr<u8>
+    priv num_of_funcs: i32
+    priv funcs: std.ffi.Ptr<ErlNifFunc>
+    priv load: std.ffi.CFn<u64>
+    priv reload: std.ffi.CFn<u64>
+    priv upgrade: std.ffi.CFn<u64>
+    priv unload: std.ffi.CFn<u64>
+    priv vm_variant: std.ffi.Ptr<u8>
+    priv options: u32
+    priv sizeof_resource_type_init: std.ffi.CSize
+    priv min_erts: std.ffi.Ptr<u8>
+}
+
+@derive(Copy)
+@repr(C)
+priv struct ProbePriv {
+    enif_get_long: u64
+    enif_make_long: u64
+    enif_make_int: u64
+    enif_make_badarg: u64
+    enif_raise_exception: u64
+    enif_make_atom: u64
+    enif_make_new_binary: u64
+    enif_make_tuple_from_array: u64
+    enif_thread_type: u64
+    emit_unload_marker: i64
+}
+
+priv shareable extern service LibcSys {
+    fn calloc(count: std.ffi.CSize, size: std.ffi.CSize) -> u64 = "calloc";
+    fn free(ptr: u64) = "free";
+    fn dlsym(handle: u64, symbol: std.ffi.CStr) -> u64 = "dlsym";
+    fn write_fd(fd: i32, buf: std.ffi.Ptr<u8>, count: std.ffi.CSize) -> std.ffi.CSsize = "write";
+    fn strlen(s: std.ffi.Ptr<u8>) -> std.ffi.CSize = "strlen";
+}
+
+priv shareable extern service BloodRtHooks {
+    fn thread_enter() -> i32 = "blood_thread_enter";
+    fn thread_leave() = "blood_thread_leave";
+    fn last_trap_code() -> i32 = "blood_last_trap_code";
+    fn last_trap_msg() -> Option<std.ffi.Ptr<u8>> = "blood_last_trap_msg";
+    fn cdylib_last_trap() -> i32 = "blood_cdylib_last_trap";
+}
+
+priv shareable extern service ErtsCall {
+    @indirect fn priv_data(fp: u64, env: u64) -> u64;
+    @indirect fn get_long(fp: u64, env: u64, term: u64, mut out: std.ffi.CLong) -> i32;
+    @indirect fn make_long(fp: u64, env: u64, value: std.ffi.CLong) -> u64;
+    @indirect fn make_int(fp: u64, env: u64, value: i32) -> u64;
+    @indirect fn make_badarg(fp: u64, env: u64) -> u64;
+    @indirect fn raise_exception(fp: u64, env: u64, reason: u64) -> u64;
+    @indirect fn make_atom(fp: u64, env: u64, name: std.ffi.CStr) -> u64;
+    @indirect fn make_new_binary(fp: u64, env: u64, size: std.ffi.CSize, mut term_out: u64) -> u64;
+    @indirect fn make_tuple_from_array(fp: u64, env: u64, arr: std.ffi.Ptr<u64>, cnt: u32) -> u64;
+    @indirect fn thread_type(fp: u64) -> i32;
+
+    // Indirect invocation of inner `@c_fn` so execution crosses its `_setjmp` trap firewall.
+    @indirect fn run_i64_body(fp: u64, arg: i64) -> i64;
+}
+
+priv shareable extern service ProbeSymbols {
+    @c_symbol("hema_probe_load") fn load() -> std.ffi.CFn<u64>;
+    @c_symbol("hema_probe_unload") fn unload() -> std.ffi.CFn<u64>;
+    @c_symbol("hema_probe_unguarded_trap") fn unguarded_trap() -> std.ffi.CFn<u64>;
+    @c_symbol("hema_probe_guarded_trap") fn guarded_trap() -> std.ffi.CFn<u64>;
+    @c_symbol("hema_probe_inner_trap") fn inner_trap() -> std.ffi.CFn<u64>;
+    @c_symbol("hema_probe_arena_work") fn arena_work() -> std.ffi.CFn<u64>;
+    @c_symbol("hema_probe_inner_arena") fn inner_arena() -> std.ffi.CFn<u64>;
+    @c_symbol("hema_probe_scheduler_type") fn scheduler_type() -> std.ffi.CFn<u64>;
+    @c_symbol("hema_probe_thread_enter_leave") fn thread_enter_leave() -> std.ffi.CFn<u64>;
+}
+
+priv fn cstr_ptr(s: std.ffi.CStr) -> std.ffi.Ptr<u8> needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u8>(std.ffi.CStr.as_ptr(s))
+}
+
+priv fn badarg_dynamic(env_raw: u64) -> u64 needs { LibcSys, ErtsCall } {
+    let fp = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_badarg")
+    if fp == 0u64 { return 0u64 }
+    ErtsCall.make_badarg(fp, env_raw)
+}
+
+priv fn load_priv(env_raw: u64) -> Option<ProbePriv> needs { std.Unsafe, LibcSys, ErtsCall } {
+    let pd_fp = LibcSys.dlsym(RTLD_DEFAULT, c"enif_priv_data")
+    if pd_fp == 0u64 { return .None }
+    let raw = ErtsCall.priv_data(pd_fp, env_raw)
+    if raw == 0u64 { return .None }
+    .Some(std.ffi.Ptr.from_raw<ProbePriv>(raw).read())
+}
+
+/// Raises `{:blood_trap, code, msg_binary}` in BEAM using ERTS APIs.
+priv fn raise_blood_trap(api: ProbePriv, env_raw: u64, code: i32) -> u64
+    needs { std.Unsafe, LibcSys, BloodRtHooks, ErtsCall }
+{
+    let tag_term = ErtsCall.make_atom(api.enif_make_atom, env_raw, c"blood_trap")
+    let code_term = ErtsCall.make_int(api.enif_make_int, env_raw, code)
+
+    let msg_term: u64 = match BloodRtHooks.last_trap_msg() {
+        .Some(msg_ptr) => {
+            let msg_len = LibcSys.strlen(msg_ptr).to_u64()
+            let bin_term: u64 = 0u64
+            let dst_raw = ErtsCall.make_new_binary(
+                api.enif_make_new_binary,
+                env_raw,
+                std.ffi.CSize.from_u64(msg_len),
+                mut bin_term,
+            )
+            if dst_raw != 0u64 {
+                let dst = std.ffi.MutPtr.from_raw<u8>(dst_raw)
+                let i: u64 = 0u64
+                while i < msg_len {
+                    dst.write_at(i, msg_ptr.read_at(i))
+                    i = i + 1u64
+                }
+                bin_term
+            } else {
+                ErtsCall.make_atom(api.enif_make_atom, env_raw, c"oom")
+            }
+        }
+        .None => ErtsCall.make_atom(api.enif_make_atom, env_raw, c"no_message")
+    }
+
+    // Build 3-tuple `{:blood_trap, code, msg}` via a small calloc buffer (freed immediately).
+    let arr_raw = LibcSys.calloc(std.ffi.CSize.from_u64(3u64), std.ffi.CSize.from_u64(8u64))
+    if arr_raw == 0u64 {
+        return ErtsCall.raise_exception(api.enif_raise_exception, env_raw, tag_term)
+    }
+    let arr_mut = std.ffi.MutPtr.from_raw<u64>(arr_raw)
+    arr_mut.write_at(0u64, tag_term)
+    arr_mut.write_at(1u64, code_term)
+    arr_mut.write_at(2u64, msg_term)
+    let tuple_term = ErtsCall.make_tuple_from_array(
+        api.enif_make_tuple_from_array,
+        env_raw,
+        std.ffi.Ptr.as_const(arr_mut),
+        3u32,
+    )
+    LibcSys.free(arr_raw)
+    ErtsCall.raise_exception(api.enif_raise_exception, env_raw, tuple_term)
+}
+
+@c_fn("hema_probe_load")
+priv fn hema_probe_load(
+    env: Option<std.ffi.Ptr<u8>>,
+    priv_data: Option<std.ffi.MutPtr<u64>>,
+    load_info: u64,
+) -> i32 {
+    provide { std.Unsafe } {
+        provide { LibcSys, ErtsCall } {
+            let .Some(env_ptr) = env else { return 1i32 }
+            let .Some(priv_slot) = priv_data else { return 1i32 }
+
+            let get_long = LibcSys.dlsym(RTLD_DEFAULT, c"enif_get_long")
+            let make_long = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_long")
+            let make_int = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_int")
+            let make_badarg = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_badarg")
+            let raise_exception = LibcSys.dlsym(RTLD_DEFAULT, c"enif_raise_exception")
+            let make_atom = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_atom")
+            let make_new_binary = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_new_binary")
+            let make_tuple = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_tuple_from_array")
+            let thread_type = LibcSys.dlsym(RTLD_DEFAULT, c"enif_thread_type")
+
+            if get_long == 0u64 || make_long == 0u64 || make_int == 0u64 || make_badarg == 0u64
+                || raise_exception == 0u64 || make_atom == 0u64 || make_new_binary == 0u64
+                || make_tuple == 0u64 || thread_type == 0u64
+            {
+                return 1i32
+            }
+
+            let emit_marker = std.ffi.CLong.from_i64(0i64)
+            let _ = ErtsCall.get_long(get_long, env_ptr.raw(), load_info, mut emit_marker)
+
+            let raw = LibcSys.calloc(
+                std.ffi.CSize.from_u64(1u64),
+                std.ffi.CSize.from_u64(std.mem.size_of<ProbePriv>()),
+            )
+            if raw == 0u64 { return 1i32 }
+
+            std.ffi.MutPtr.from_raw<ProbePriv>(raw).write(
+                ProbePriv {
+                    enif_get_long: get_long,
+                    enif_make_long: make_long,
+                    enif_make_int: make_int,
+                    enif_make_badarg: make_badarg,
+                    enif_raise_exception: raise_exception,
+                    enif_make_atom: make_atom,
+                    enif_make_new_binary: make_new_binary,
+                    enif_make_tuple_from_array: make_tuple,
+                    enif_thread_type: thread_type,
+                    emit_unload_marker: emit_marker.to_i64(),
+                },
+            )
+            priv_slot.write(raw)
+            0i32
+        }
+    }
+}
+
+@c_fn("hema_probe_unload")
+priv fn hema_probe_unload(
+    _env: Option<std.ffi.Ptr<u8>>,
+    priv_data: Option<std.ffi.Ptr<u8>>,
+) {
+    provide { std.Unsafe } {
+        provide { LibcSys } {
+            if priv_data is .Some(p) {
+                let st = std.ffi.Ptr.from_raw<ProbePriv>(p.raw()).read()
+                if st.emit_unload_marker == 1i64 {
+                    let msg = c"HEMA_PROBE_UNLOAD_CALLED\n"
+                    let _ = LibcSys.write_fd(2i32, cstr_ptr(msg), std.ffi.CSize.from_u64(25u64))
+                }
+                LibcSys.free(p.raw())
+            }
+        }
+    }
+}
+
+/// Inner `@c_fn` body: invoked indirectly through its C ABI wrapper so Blood's
+/// nested `_setjmp` trap firewall catches traps before returning to the outer NIF wrapper.
+@c_fn("hema_probe_inner_trap")
+priv fn hema_probe_inner_trap(kind: i64) -> i64 {
+    hema_safety_probe.work.controlled_trap(kind)
+}
+
+@c_fn("hema_probe_inner_arena")
+priv fn hema_probe_inner_arena(n: i64) -> i64 {
+    hema_safety_probe.work.arena_checksum(n)
+}
+
+/// Deliberately UNGUARDED trap NIF: triggers an integer_overflow directly in the top-level
+/// `@c_fn` so Blood's cdylib firewall returns `0` (`THE_NON_VALUE`) straight to BEAM.
+/// ONLY invoke inside a disposable BEAM subprocess with timeout!
+@c_fn("hema_probe_unguarded_trap")
+priv fn hema_probe_unguarded_trap(
+    _env: Option<std.ffi.Ptr<u8>>,
+    _argc: i32,
+    _argv: Option<std.ffi.Ptr<u64>>,
+) -> u64 {
+    let _ = hema_safety_probe.work.controlled_trap(1i64)
+    1u64
+}
+
+/// GUARDED trap NIF: invokes `hema_probe_inner_trap` indirectly through its `@c_fn` firewall,
+/// inspects `blood_cdylib_last_trap()` / `blood_last_trap_code()` / `blood_last_trap_msg()`,
+/// and converts any caught Blood trap into an Erlang exception `{:blood_trap, code, msg}`.
+@c_fn("hema_probe_guarded_trap")
+priv fn hema_probe_guarded_trap(
+    env: Option<std.ffi.Ptr<u8>>,
+    argc: i32,
+    argv: Option<std.ffi.Ptr<u64>>,
+) -> u64 {
+    provide { std.Unsafe } {
+        provide { LibcSys, BloodRtHooks, ErtsCall, ProbeSymbols } {
+            let .Some(env_ptr) = env else { return 0u64 }
+            let env_raw = env_ptr.raw()
+            let .Some(api) = load_priv(env_raw) else { return badarg_dynamic(env_raw) }
+            if argc != 1i32 { return ErtsCall.make_badarg(api.enif_make_badarg, env_raw) }
+            let .Some(argv_ptr) = argv else { return ErtsCall.make_badarg(api.enif_make_badarg, env_raw) }
+
+            let kind_raw = std.ffi.CLong.from_i64(0i64)
+            if ErtsCall.get_long(api.enif_get_long, env_raw, argv_ptr.read_at(0u64), mut kind_raw) == 0i32 {
+                return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+            }
+
+            let inner_fp = ProbeSymbols.inner_trap().raw()
+            let res = ErtsCall.run_i64_body(inner_fp, kind_raw.to_i64())
+            if BloodRtHooks.cdylib_last_trap() != 0i32 {
+                let code = BloodRtHooks.last_trap_code()
+                return raise_blood_trap(api, env_raw, code)
+            }
+
+            ErtsCall.make_long(api.enif_make_long, env_raw, std.ffi.CLong.from_i64(res))
+        }
+    }
+}
+
+/// Runs Blood arena allocation inside the nested `@c_fn` firewall.
+@c_fn("hema_probe_arena_work")
+priv fn hema_probe_arena_work(
+    env: Option<std.ffi.Ptr<u8>>,
+    argc: i32,
+    argv: Option<std.ffi.Ptr<u64>>,
+) -> u64 {
+    provide { std.Unsafe } {
+        provide { LibcSys, BloodRtHooks, ErtsCall, ProbeSymbols } {
+            let .Some(env_ptr) = env else { return 0u64 }
+            let env_raw = env_ptr.raw()
+            let .Some(api) = load_priv(env_raw) else { return badarg_dynamic(env_raw) }
+            if argc != 1i32 { return ErtsCall.make_badarg(api.enif_make_badarg, env_raw) }
+            let .Some(argv_ptr) = argv else { return ErtsCall.make_badarg(api.enif_make_badarg, env_raw) }
+
+            let n_raw = std.ffi.CLong.from_i64(0i64)
+            if ErtsCall.get_long(api.enif_get_long, env_raw, argv_ptr.read_at(0u64), mut n_raw) == 0i32 {
+                return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+            }
+
+            let inner_fp = ProbeSymbols.inner_arena().raw()
+            let res = ErtsCall.run_i64_body(inner_fp, n_raw.to_i64())
+            if BloodRtHooks.cdylib_last_trap() != 0i32 {
+                return raise_blood_trap(api, env_raw, BloodRtHooks.last_trap_code())
+            }
+
+            ErtsCall.make_long(api.enif_make_long, env_raw, std.ffi.CLong.from_i64(res))
+        }
+    }
+}
+
+/// Returns `enif_thread_type()` (1 = normal, 2 = dirty CPU, 3 = dirty I/O) after touching
+/// Blood's thread-local arena on the calling BEAM scheduler thread.
+@c_fn("hema_probe_scheduler_type")
+priv fn hema_probe_scheduler_type(
+    env: Option<std.ffi.Ptr<u8>>,
+    _argc: i32,
+    _argv: Option<std.ffi.Ptr<u64>>,
+) -> u64 {
+    provide { std.Unsafe } {
+        provide { LibcSys, BloodRtHooks, ErtsCall, ProbeSymbols } {
+            let .Some(env_ptr) = env else { return 0u64 }
+            let env_raw = env_ptr.raw()
+            let .Some(api) = load_priv(env_raw) else { return badarg_dynamic(env_raw) }
+
+            let inner_fp = ProbeSymbols.inner_arena().raw()
+            let _ = ErtsCall.run_i64_body(inner_fp, 64i64)
+            if BloodRtHooks.cdylib_last_trap() != 0i32 {
+                return raise_blood_trap(api, env_raw, BloodRtHooks.last_trap_code())
+            }
+
+            let thr = ErtsCall.thread_type(api.enif_thread_type)
+            ErtsCall.make_int(api.enif_make_int, env_raw, thr)
+        }
+    }
+}
+
+/// Exercises `blood_thread_enter()` -> arena allocation -> `blood_thread_leave()` -> re-allocation
+/// on the calling BEAM scheduler thread, returning the difference between both checksums (0 = ok).
+@c_fn("hema_probe_thread_enter_leave")
+priv fn hema_probe_thread_enter_leave(
+    env: Option<std.ffi.Ptr<u8>>,
+    _argc: i32,
+    _argv: Option<std.ffi.Ptr<u64>>,
+) -> u64 {
+    provide { std.Unsafe } {
+        provide { LibcSys, BloodRtHooks, ErtsCall, ProbeSymbols } {
+            let .Some(env_ptr) = env else { return 0u64 }
+            let env_raw = env_ptr.raw()
+            let .Some(api) = load_priv(env_raw) else { return badarg_dynamic(env_raw) }
+
+            let rc = BloodRtHooks.thread_enter()
+            if rc != 0i32 {
+                return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+            }
+            let inner_fp = ProbeSymbols.inner_arena().raw()
+            let a = ErtsCall.run_i64_body(inner_fp, 128i64)
+            if BloodRtHooks.cdylib_last_trap() != 0i32 {
+                return raise_blood_trap(api, env_raw, BloodRtHooks.last_trap_code())
+            }
+            BloodRtHooks.thread_leave()
+            let b = ErtsCall.run_i64_body(inner_fp, 128i64)
+            if BloodRtHooks.cdylib_last_trap() != 0i32 {
+                return raise_blood_trap(api, env_raw, BloodRtHooks.last_trap_code())
+            }
+            BloodRtHooks.thread_leave()
+
+            let diff = if a == b { 0i64 } else { 1i64 }
+            ErtsCall.make_long(api.enif_make_long, env_raw, std.ffi.CLong.from_i64(diff))
+        }
+    }
+}
+
+@export("nif_init")
+pub fn nif_init() -> Option<std.ffi.Ptr<u8>> {
+    // Keep all `@c_fn` callbacks reachable for `@c_symbol(...)` link-time references.
+    if false {
+        let _ = hema_probe_load(.None, .None, 0u64)
+        hema_probe_unload(.None, .None)
+        let _ = hema_probe_unguarded_trap(.None, 0i32, .None)
+        let _ = hema_probe_guarded_trap(.None, 0i32, .None)
+        let _ = hema_probe_inner_trap(0i64)
+        let _ = hema_probe_arena_work(.None, 0i32, .None)
+        let _ = hema_probe_inner_arena(0i64)
+        let _ = hema_probe_scheduler_type(.None, 0i32, .None)
+        let _ = hema_probe_thread_enter_leave(.None, 0i32, .None)
+    }
+
+    provide { std.Unsafe } {
+        provide { LibcSys, ProbeSymbols } {
+            let num_funcs: u64 = 9u64
+            let funcs_raw = LibcSys.calloc(
+                std.ffi.CSize.from_u64(num_funcs),
+                std.ffi.CSize.from_u64(std.mem.size_of<ErlNifFunc>()),
+            )
+            if funcs_raw == 0u64 { return .None }
+
+            let entry_raw = LibcSys.calloc(
+                std.ffi.CSize.from_u64(1u64),
+                std.ffi.CSize.from_u64(std.mem.size_of<ErlNifEntry>()),
+            )
+            if entry_raw == 0u64 {
+                LibcSys.free(funcs_raw)
+                return .None
+            }
+
+            let funcs = std.ffi.MutPtr.from_raw<ErlNifFunc>(funcs_raw)
+            funcs.write_at(0u64, ErlNifFunc { name: cstr_ptr(c"unguarded_trap"), arity: 0u32, fptr: ProbeSymbols.unguarded_trap(), flags: 0u32 })
+            funcs.write_at(1u64, ErlNifFunc { name: cstr_ptr(c"guarded_trap"), arity: 1u32, fptr: ProbeSymbols.guarded_trap(), flags: 0u32 })
+            funcs.write_at(2u64, ErlNifFunc { name: cstr_ptr(c"arena_work"), arity: 1u32, fptr: ProbeSymbols.arena_work(), flags: 0u32 })
+            funcs.write_at(3u64, ErlNifFunc { name: cstr_ptr(c"arena_dirty_cpu"), arity: 1u32, fptr: ProbeSymbols.arena_work(), flags: ERL_NIF_DIRTY_JOB_CPU_BOUND })
+            funcs.write_at(4u64, ErlNifFunc { name: cstr_ptr(c"arena_dirty_io"), arity: 1u32, fptr: ProbeSymbols.arena_work(), flags: ERL_NIF_DIRTY_JOB_IO_BOUND })
+            funcs.write_at(5u64, ErlNifFunc { name: cstr_ptr(c"scheduler_type_normal"), arity: 0u32, fptr: ProbeSymbols.scheduler_type(), flags: 0u32 })
+            funcs.write_at(6u64, ErlNifFunc { name: cstr_ptr(c"scheduler_type_dirty_cpu"), arity: 0u32, fptr: ProbeSymbols.scheduler_type(), flags: ERL_NIF_DIRTY_JOB_CPU_BOUND })
+            funcs.write_at(7u64, ErlNifFunc { name: cstr_ptr(c"scheduler_type_dirty_io"), arity: 0u32, fptr: ProbeSymbols.scheduler_type(), flags: ERL_NIF_DIRTY_JOB_IO_BOUND })
+            funcs.write_at(8u64, ErlNifFunc { name: cstr_ptr(c"thread_enter_leave_probe"), arity: 0u32, fptr: ProbeSymbols.thread_enter_leave(), flags: 0u32 })
+
+            std.ffi.MutPtr.from_raw<ErlNifEntry>(entry_raw).write(
+                ErlNifEntry {
+                    major: ERL_NIF_MAJOR_VERSION,
+                    minor: ERL_NIF_MINOR_VERSION,
+                    name: cstr_ptr(c"Elixir.Hema.SafetyProbe"),
+                    num_of_funcs: num_funcs.to_i32(),
+                    funcs: std.ffi.Ptr.as_const(funcs),
+                    load: ProbeSymbols.load(),
+                    reload: std.ffi.CFn.null<u64>(),
+                    upgrade: std.ffi.CFn.null<u64>(),
+                    unload: ProbeSymbols.unload(),
+                    vm_variant: cstr_ptr(c"beam.vanilla"),
+                    options: ERL_NIF_DIRTY_NIF_OPTION,
+                    sizeof_resource_type_init: std.ffi.CSize.from_u64(SIZEOF_ERL_NIF_RESOURCE_TYPE_INIT),
+                    min_erts: cstr_ptr(c"erts-14.0"),
+                },
+            )
+
+            .Some(std.ffi.Ptr.from_raw<u8>(entry_raw))
+        }
+    }
+}
