@@ -280,25 +280,12 @@ mix hema.clean
 
 | Target Triple | Status | Notes |
 |---|---|---|
-| `x86_64-unknown-linux-gnu` | **Proven (CI verified)** | Full M0–M4 + `Option`/`Result` + `calc_demo` suite verified on `ubuntu-24.04` (OTP 29 / Elixir 1.20 / Blood 0.0.24). |
-| `aarch64-apple-darwin` | **Proven (CI verified)** | Full M0–M4 + `Option`/`Result` + `calc_demo` suite verified on `macos-15` Apple Silicon (`RTLD_DEFAULT = -2`, Mach-O `.so`). |
+| `x86_64-unknown-linux-gnu` | **Proven (CI verified)** | Full integration suite and `examples/calc_demo` verified on `ubuntu-24.04` (OTP 29 / Elixir 1.20 / Blood 0.0.24). |
+| `aarch64-apple-darwin` | **Proven (CI verified)** | Full integration suite and `examples/calc_demo` verified on `macos-15` Apple Silicon (`RTLD_DEFAULT = -2`, Mach-O `.so`). |
 | `aarch64-unknown-linux-gnu` | **ABI-compatible** | Same LP64 ELF ABI and `RTLD_DEFAULT = 0`; requires an ARM64 host or cross-linker/sysroot to link and test. |
 | `x86_64-pc-windows-msvc` | **Not yet implemented** | Requires `TWinDynNifCallbacks*` passed to `nif_init` and LLP64 `enif_*_int64` bindings. |
 
-> **Lifecycle note:** Because Blood `0.0.24` allocates a process-level `pthread_key_t` for thread-local arenas without calling `pthread_key_delete` on library unload, treat allocating Blood NIF libraries as VM-lifetime modules rather than hot-purging them in production (see [docs/m1.md](docs/m1.md) for the experimental proof).
-
----
-
-## Documentation
-
-- [docs/architecture.md](docs/architecture.md) — Blood `0.0.24` FFI/runtime/linker analysis, OTP 29 NIF ABI, and pure-Blood design decisions.
-- [ROADMAP.md](ROADMAP.md) — Incremental milestones M0–M4.
-- [docs/m0.md](docs/m0.md) — M0 vertical proof, ABI contract, symbol verification, and zero-C audit.
-- [docs/m1.md](docs/m1.md) — M1 runtime safety: trap firewall, dirty schedulers, `dlclose` TLS hazard, and latency benchmarks.
-- [docs/m2.md](docs/m2.md) — M2 `use Hema`, incremental compilation, and pure-Blood registration codegen.
-- [docs/m3.md](docs/m3.md) — M3 core codecs, BEAM resources + GC destructors, timeslicing, and effect-aware scheduling.
-- [docs/m4.md](docs/m4.md) — M4 cross-platform foundations, precompiled loading, and platform matrix.
-- [docs/m5.md](docs/m5.md) — M5 extended codecs (integers, `Pid`, `Term`, `iolist`, zero-copy subbinary, `Result<T, E>`), structs & enums, non-`Copy` owned BEAM resources, and `enif_send` messaging.
+> **Lifecycle note:** Because Blood `0.0.24` allocates a process-level `pthread_key_t` for thread-local arenas without calling `pthread_key_delete` on library unload, treat allocating Blood NIF libraries as VM-lifetime modules rather than hot-purging them in production.
 
 ---
 
