@@ -30,7 +30,16 @@ defmodule Hema.Compiler do
       blood_version = query_blood_version!(blood_bin)
 
       if config.nifs != nil do
-        analyses = introspect_effects(blood_bin, package_dir, config.nifs, config.resources)
+        analyses =
+          introspect_effects(
+            blood_bin,
+            package_dir,
+            config.nifs,
+            config.resources,
+            config.structs,
+            config.enums
+          )
+
         Codegen.write_if_changed!(config, package_dir, analyses)
       end
 
@@ -100,8 +109,8 @@ defmodule Hema.Compiler do
     |> Enum.sort()
   end
 
-  defp introspect_effects(blood_bin, package_dir, nifs, resources) do
-    specs = Codegen.normalize_nifs!(nifs, resources)
+  defp introspect_effects(blood_bin, package_dir, nifs, resources, structs, enums) do
+    specs = Codegen.normalize_nifs!(nifs, resources, structs, enums)
     res_specs = Codegen.normalize_resources!(resources)
 
     nif_fns = specs |> Enum.filter(&(&1.kind == :typed)) |> Enum.map(& &1.blood)

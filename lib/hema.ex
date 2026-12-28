@@ -40,6 +40,8 @@ defmodule Hema do
       @hema_load_data_fun hema_config.load_data_fun
       @hema_nifs hema_config.nifs
       @hema_resources hema_config.resources
+      @hema_structs hema_config.structs
+      @hema_enums hema_config.enums
 
       @before_compile Hema
     end
@@ -51,6 +53,8 @@ defmodule Hema do
     load_data_fun = Module.get_attribute(env.module, :hema_load_data_fun)
     nifs = Module.get_attribute(env.module, :hema_nifs)
     resources = Module.get_attribute(env.module, :hema_resources) || []
+    structs = Module.get_attribute(env.module, :hema_structs) || []
+    enums = Module.get_attribute(env.module, :hema_enums) || []
 
     load_data_ast =
       case {load_data, load_data_fun} do
@@ -64,7 +68,7 @@ defmodule Hema do
     stub_asts =
       if is_list(nifs) do
         nifs
-        |> Hema.Codegen.normalize_nifs!(resources)
+        |> Hema.Codegen.normalize_nifs!(resources, structs, enums)
         |> Enum.reject(fn %{name: name, arity: arity} ->
           Module.defines?(env.module, {name, arity})
         end)

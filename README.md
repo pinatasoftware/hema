@@ -125,20 +125,28 @@ MyCalc.Native.risky_div(10, 0)
 
 | Hema Type Spec | Elixir Term | Blood Type | Validation & Notes |
 |---|---|---|---|
-| `:i64` | `integer()` | `i64` | Exact signed 64-bit bounds; out-of-range raises `ArgumentError` |
+| `:i8` / `:i16` / `:i32` / `:i64` | `integer()` | `i8` / `i16` / `i32` / `i64` | Exact signed range bounds; out-of-range raises `ArgumentError` |
+| `:u8` / `:u16` / `:u32` / `:u64` | `non_neg_integer()` | `u8` / `u16` / `u32` / `u64` | Exact unsigned range bounds via `enif_get_ulong` / `enif_make_ulong` |
 | `:f64` | `float()` | `f64` | Rejects `NaN`/`Infinity` on return |
 | `:bool` | `boolean()` | `bool` | Strictly `:true` / `:false` |
 | `:atom` | `atom()` | `str` | UTF-8 atom encoding |
 | `:existing_atom` | `atom()` (return) | `str` | Uses `enif_make_existing_atom_len` to avoid unbounded atom creation |
 | `:binary` | `binary()` | `Vec<u8>` | Preserves empty, NUL-containing, and arbitrary byte payloads |
+| `:iolist` | `iodata()` (arg) | `Vec<u8>` | Decodes binaries, charlists, and nested iodata via `enif_inspect_iolist_as_binary` |
+| `{:subbinary, arg_idx}` | `binary()` (return) | `(u64, u64)` (`(pos, len)`) | Bounds-checked zero-copy slice of `argv[arg_idx]` via `enif_make_sub_binary` |
 | `:string` | `String.t()` | `str` | Validated UTF-8; invalid byte sequences raise `ArgumentError` |
+| `:pid` | `pid()` | `u64` | Local BEAM PID validated via `enif_get_local_pid` |
+| `:term` | `term()` | `u64` | Opaque BEAM term pass-through with zero conversion |
 | `{:tuple, [...]}` | `tuple()` | `(T1, T2, ...)` | Recursive; enforces exact arity and element types |
 | `{:list, elem}` | `list()` | `Vec<T>` | Recursive; supports empty lists, rejects improper lists |
 | `{:map, k, v}` | `map()` | `Map<K, V>` | Recursive via `enif_map_iterator_*` |
 | `{:option, elem}` | `val \| nil` | `Option<T>` | Recursive; maps `nil` <-> `.None` and values <-> `.Some(v)` |
 | `:ok` | `:ok` (return) | `()` | For side-effecting / unit Blood functions |
 | `{:result, T}` | `{:ok, val} \| {:error, reason}` (return) | `T fails { ... }` | Maps Blood `fails:` (`:overflow`, `:not_found`, `:io`, `:malformed`) to `:error` tuples (`{:result, :ok}` returns `:ok \| {:error, reason}`) |
-| `{:new_resource, :name}` | `reference()` (return) | `T` (`@repr(C)` `Copy`) | Allocates a BEAM GC-managed resource |
+| `{:result, ok_t, err_t}` | `{:ok, ok} \| {:error, err}` (return) | `Result<Ok, Err>` | Maps Blood `std.Result<T, E>` with arbitrary typed error payloads |
+| `{:struct, :name}` | `%Mod{}` or `%{...}` | Blood `struct` | Declared via `structs:`; validates `__struct__` when `elixir_module:` is set |
+| `{:enum, :name}` | `:tag` or `{:tag, ...}` | Blood `enum` | Declared via `enums:`; supports unit, single-payload, and multi-payload variants |
+| `{:new_resource, :name}` | `reference()` (return) | `T` | Allocates a BEAM GC-managed resource (inline `Copy` or `owned: true` heap-boxed) |
 | `{:resource, :name}` | `reference()` (arg) | `T` | Mutex-locked read access to a BEAM resource |
 | `{:resource_mut, :name}` | `reference()` (arg) | `mut T` | Mutex-locked mutable access to a BEAM resource |
 
@@ -194,6 +202,32 @@ end
 ```
 
 Each resource instance is guarded by an `ErlNifMutex`, and its Blood `dtor` runs inside the trap firewall when BEAM garbage-collects the reference.
+
+For arbitrary **non-`Copy`** Blood structs holding heap collections (`Map`, `Vec`, `str`), set `owned: true` on the resource entry—Hema automatically manages ownership through Blood's cross-thread `std.hot` slot table and drops all heap state cleanly in the GC destructor:
+
+```elixir
+resources: [
+  {:kv_store, blood_type: "my_store.state.KvStore", owned: true, dtor: "my_store.state.kv_dtor"}
+]
+```
+
+### Structs, Enums & Async Messaging (`enif_send`)
+
+Declare `structs:` and `enums:` in `use Hema` to map Elixir structs (`%MyUser{}`), atom-keyed maps, and tagged tuples directly to Blood `struct`/`enum` types. Add `send: msg_type` on any NIF to inject a pure-Blood `(u64, MsgType) -> bool` callback backed by `enif_alloc_env` + `enif_send` + `enif_free_env` for streaming typed messages to any local BEAM `pid`:
+
+```elixir
+enums: [
+  {:event, blood_type: "my_app.ops.Event", variants: [:ping, {:score, :i64}, {:click, [:i64, :i64]}]}
+],
+nifs: [
+  {:stream_events, 2,
+   blood: "my_app.ops.stream_events",
+   args: [:pid, :i64],
+   send: {:enum, :event},
+   returns: :bool,
+   schedule: :dirty_cpu}
+]
+```
 
 ### Dirty Schedulers, Timeslicing & Effect Analysis
 
@@ -264,6 +298,7 @@ mix hema.clean
 - [docs/m2.md](docs/m2.md) — M2 `use Hema`, incremental compilation, and pure-Blood registration codegen.
 - [docs/m3.md](docs/m3.md) — M3 core codecs, BEAM resources + GC destructors, timeslicing, and effect-aware scheduling.
 - [docs/m4.md](docs/m4.md) — M4 cross-platform foundations, precompiled loading, and platform matrix.
+- [docs/m5.md](docs/m5.md) — M5 extended codecs (integers, `Pid`, `Term`, `iolist`, zero-copy subbinary, `Result<T, E>`), structs & enums, non-`Copy` owned BEAM resources, and `enif_send` messaging.
 
 ---
 

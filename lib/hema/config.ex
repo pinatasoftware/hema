@@ -16,6 +16,8 @@ defmodule Hema.Config do
     :load_from,
     :nifs,
     resources: [],
+    structs: [],
+    enums: [],
     mode: :release,
     blood: :system,
     env: [],
@@ -39,6 +41,8 @@ defmodule Hema.Config do
           load_from: {atom(), String.t()},
           nifs: list() | nil,
           resources: list(),
+          structs: list(),
+          enums: list(),
           mode: mode(),
           blood: blood_spec(),
           env: [{String.t(), String.t()}],
@@ -109,9 +113,19 @@ defmodule Hema.Config do
 
     nifs = Keyword.get(merged, :nifs)
     resources = Keyword.get(merged, :resources, [])
+    structs = Keyword.get(merged, :structs, [])
+    enums = Keyword.get(merged, :enums, [])
 
     unless is_list(resources) do
       raise ArgumentError, "Hema :resources must be a list, got: #{inspect(resources)}"
+    end
+
+    unless is_list(structs) do
+      raise ArgumentError, "Hema :structs must be a list, got: #{inspect(structs)}"
+    end
+
+    unless is_list(enums) do
+      raise ArgumentError, "Hema :enums must be a list, got: #{inspect(enums)}"
     end
 
     %__MODULE__{
@@ -124,6 +138,8 @@ defmodule Hema.Config do
       load_from: load_from,
       nifs: nifs,
       resources: resources,
+      structs: structs,
+      enums: enums,
       mode: mode,
       blood: blood,
       env: Keyword.get(merged, :env, []),

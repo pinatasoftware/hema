@@ -1,0 +1,142 @@
+/// Pure Blood M5 parity fixture: full integer widths, Pid, Term, iolist,
+/// zero-copy subbinary, std.Result<T, E>, structs, enums, non-Copy owned BEAM
+/// resources (holding Map + Vec), and enif_send async messaging.
+/// Zero ERTS imports, zero `std.Unsafe`, zero C code.
+namespace hema_m5.ops
+
+// ---- Full integer widths, Pid, Term, iolist, subbinary, Result<T, E> ----
+
+pub fn sum_signed(a: i8, b: i16, c: i32) -> i64 {
+    a.to_i64() + b.to_i64() + c.to_i64()
+}
+
+pub fn echo_u8(v: u8) -> u8 { v }
+pub fn echo_u16(v: u16) -> u16 { v }
+pub fn echo_u32(v: u32) -> u32 { v }
+pub fn echo_u64(v: u64) -> u64 { v }
+pub fn echo_i8(v: i8) -> i8 { v }
+pub fn echo_i16(v: i16) -> i16 { v }
+pub fn echo_i32(v: i32) -> i32 { v }
+
+pub fn echo_pid(p: u64) -> u64 { p }
+
+pub fn pair_with_term(tag: str, opaque: u64) -> (str, u64) {
+    (tag.clone(), opaque)
+}
+
+pub fn iolist_len_and_xor(bytes: Vec<u8>, key: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(bytes.len())
+    for b in bytes {
+        out.push(b ^ key)
+    }
+    out
+}
+
+pub fn slice_window(_bin: Vec<u8>, pos: u64, len: u64) -> (u64, u64) {
+    (pos, len)
+}
+
+pub fn parse_positive_result(v: i64) -> Result<i64, str> {
+    if v > 0i64 {
+        .Ok(v * 2i64)
+    } else {
+        .Err("value must be strictly positive")
+    }
+}
+
+// ---- Structs & Enums ----
+
+pub enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+pub enum Event {
+    Ping,
+    Score(i64),
+    Click(i64, i64),
+}
+
+pub struct User {
+    pub name: str
+    pub age: u32
+    pub favorite: Color
+}
+
+pub fn promote_user(u: User) -> User {
+    let next_color = match u.favorite {
+        .Red => Color.Green
+        .Green => Color.Blue
+        .Blue => Color.Red
+    }
+    User {
+        name: "${u.name} (vip)",
+        age: u.age + 1u32,
+        favorite: next_color,
+    }
+}
+
+pub fn handle_event(ev: Event) -> Event {
+    match ev {
+        .Ping => Event.Score(1i64)
+        .Score(n) => Event.Score(n * 10i64)
+        .Click(x, y) => Event.Click(x + 1i64, y - 1i64)
+    }
+}
+
+// ---- Arbitrary Non-Copy Owned BEAM Resource (holds Map<str, str> + Vec<str>) ----
+
+pub struct KvStore {
+    pub tag: i64
+    pub entries: Map<str, str>
+    pub log: Vec<str>
+}
+
+pub fn kv_new(tag: i64) -> KvStore {
+    KvStore {
+        tag: tag,
+        entries: Map.new(),
+        log: Vec.new(),
+    }
+}
+
+pub fn kv_put(mut store: KvStore, key: str, val: str) -> u64 {
+    store.entries.insert(key.clone(), val.clone())
+    store.log.push(key.clone())
+    store.entries.len()
+}
+
+pub fn kv_get(store: KvStore, key: str) -> Option<str> {
+    match store.entries.get_view(key) {
+        .Some(v) => .Some(v.to_owned())
+        .None => .None
+    }
+}
+
+pub fn kv_log_len(store: KvStore) -> u64 {
+    store.log.len()
+}
+
+pub fn kv_dtor(store: KvStore) needs { std.sys.Stdio } {
+    if store.tag > 0i64 {
+        std.sys.Stdio.eprintln("HEMA_KV_DTOR:${store.tag}:${store.entries.len()}")
+    }
+}
+
+// ---- Async BEAM Messaging (enif_send + OwnedEnv) ----
+
+pub fn stream_events(target: u64, count: i64, send_msg: (u64, Event) -> bool) -> bool {
+    let all_ok = true
+    let i: i64 = 1i64
+    while i <= count {
+        if !send_msg(target, Event.Score(i)) {
+            all_ok = false
+        }
+        i = i + 1i64
+    }
+    if !send_msg(target, Event.Ping) {
+        all_ok = false
+    }
+    all_ok
+}

@@ -76,6 +76,7 @@ jobs:
           (cd native/hema_safety_probe && blood check)
           (cd test/fixtures/hema_calc && blood check)
           (cd test/fixtures/hema_types && blood check)
+          (cd test/fixtures/hema_m5 && blood check)
 
       - name: Audit zero C/C++/bridge files
         shell: bash

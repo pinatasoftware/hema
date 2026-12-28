@@ -1,0 +1,20 @@
+Package {
+    name: "hema_m5"
+    src: "."
+    toolchain: "0.0.24"
+    caps: [.Stdio]
+    ffi: Ffi {
+        symbols: [
+            "@indirect",
+            "calloc",
+            "free",
+            "dlsym",
+            "strlen",
+            "blood_last_trap_code",
+            "blood_last_trap_msg",
+            "blood_cdylib_last_trap",
+            "nif_init",
+            "hema_gen_*",
+        ]
+    }
+}
