@@ -62,7 +62,7 @@ jobs:
           MIX_ENV=dev mix compile --warnings-as-errors
           test -z "$(ls -A priv/native 2>/dev/null || true)"
 
-      - name: Run full M0-M4 ExUnit suite
+      - name: Run full ExUnit suite
         shell: bash
         run: mix test --warnings-as-errors
 

@@ -261,7 +261,7 @@ end
 
 ## Development & Testing
 
-Verified toolchains in CI (Linux `x86_64` and macOS `arm64`):
+Verified toolchains in CI (Linux `x86_64`, Linux `arm64`, and macOS `arm64`):
 - **Blood** `0.0.24`
 - **Erlang/OTP** `29.1.1` (ERTS `17.1`)
 - **Elixir** `1.20.4`
@@ -287,8 +287,8 @@ mix hema.clean
 | Target Triple | Status | Notes |
 |---|---|---|
 | `x86_64-unknown-linux-gnu` | **Proven (CI verified)** | Full integration suite and `examples/calc_demo` verified on `ubuntu-24.04` (OTP 29 / Elixir 1.20 / Blood 0.0.24). |
+| `aarch64-unknown-linux-gnu` | **Proven (CI verified)** | Full integration suite and `examples/calc_demo` verified on `ubuntu-24.04-arm` (`RTLD_DEFAULT = 0`, ELF `.so`). |
 | `aarch64-apple-darwin` | **Proven (CI verified)** | Full integration suite and `examples/calc_demo` verified on `macos-15` Apple Silicon (`RTLD_DEFAULT = -2`, Mach-O `.so`). |
-| `aarch64-unknown-linux-gnu` | **ABI-compatible** | Same LP64 ELF ABI and `RTLD_DEFAULT = 0`; requires an ARM64 host or cross-linker/sysroot to link and test. |
 | `x86_64-pc-windows-msvc` | **Not yet implemented** | Requires `TWinDynNifCallbacks*` passed to `nif_init` and LLP64 `enif_*_int64` bindings. |
 
 > **Lifecycle note:** Because Blood `0.0.24` allocates a process-level `pthread_key_t` for thread-local arenas without calling `pthread_key_delete` on library unload, treat allocating Blood NIF libraries as VM-lifetime modules rather than hot-purging them in production.
