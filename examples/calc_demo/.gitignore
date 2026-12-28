@@ -1,0 +1,10 @@
+/_build/
+/deps/
+/priv/native/*.so
+/priv/native/*.dylib
+/priv/native/*.dll
+/native/*/.blood/
+/native/*/.blood-store/
+/native/*/hema_nif_gen.blood
+*.beam
+erl_crash.dump

@@ -43,6 +43,12 @@ jobs:
       - name: Run full M0-M4 ExUnit suite
         run: mix test --warnings-as-errors
 
+      - name: Run standalone README example project
+        run: |
+          cd examples/calc_demo
+          mix deps.get
+          mix test --warnings-as-errors
+
       - name: Run Blood checks and unit tests
         run: |
           (cd native/hema_native && blood check && blood test)

@@ -1,0 +1,23 @@
+namespace my_store.state
+
+@derive(Copy)
+@repr(C)
+pub struct Counter {
+    pub value: i64
+}
+
+pub fn new(initial: i64) -> Counter {
+    Counter { value: initial }
+}
+
+pub fn inc(mut c: Counter, delta: i64) -> i64 {
+    c.value = c.value + delta
+    c.value
+}
+
+pub fn get(c: Counter) -> i64 {
+    c.value
+}
+
+pub fn counter_dtor(_c: Counter) {
+}

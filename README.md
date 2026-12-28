@@ -39,6 +39,8 @@ Install the [Blood](https://github.com/anomalyco/blood/releases) compiler (`0.0.
 
 ## Quick Start
 
+> A complete runnable Mix project matching this guide is included in [`examples/calc_demo/`](examples/calc_demo/).
+
 ### 1. Write pure Blood logic (`native/my_calc/ops.blood`)
 
 Your Blood functions take and return ordinary typed values with no ERTS boilerplate:
@@ -118,14 +120,16 @@ MyCalc.Native.risky_div(10, 0)
 | `:i64` | `integer()` | `i64` | Exact signed 64-bit bounds; out-of-range raises `ArgumentError` |
 | `:f64` | `float()` | `f64` | Rejects `NaN`/`Infinity` on return |
 | `:bool` | `boolean()` | `bool` | Strictly `:true` / `:false` |
-| `:atom` | `atom()` | `str` / `String` | UTF-8 atom encoding |
-| `:existing_atom` | `atom()` (return) | `str` / `String` | Uses `enif_make_existing_atom_len` to avoid unbounded atom creation |
+| `:atom` | `atom()` | `str` | UTF-8 atom encoding |
+| `:existing_atom` | `atom()` (return) | `str` | Uses `enif_make_existing_atom_len` to avoid unbounded atom creation |
 | `:binary` | `binary()` | `Vec<u8>` | Preserves empty, NUL-containing, and arbitrary byte payloads |
-| `:string` | `String.t()` | `str` / `String` | Validated UTF-8; invalid byte sequences raise `ArgumentError` |
+| `:string` | `String.t()` | `str` | Validated UTF-8; invalid byte sequences raise `ArgumentError` |
 | `{:tuple, [...]}` | `tuple()` | `(T1, T2, ...)` | Recursive; enforces exact arity and element types |
 | `{:list, elem}` | `list()` | `Vec<T>` | Recursive; supports empty lists, rejects improper lists |
-| `{:map, k, v}` | `map()` | `Vec<(K, V)>` | Recursive via `enif_map_iterator_*` |
-| `{:resource, :name}` | `reference()` | `&mut T` / owned `T` | BEAM GC-managed resource handle with mutex locking |
+| `{:map, k, v}` | `map()` | `Map<K, V>` | Recursive via `enif_map_iterator_*` |
+| `{:new_resource, :name}` | `reference()` (return) | `T` (`@repr(C)` `Copy`) | Allocates a BEAM GC-managed resource |
+| `{:resource, :name}` | `reference()` (arg) | `T` | Mutex-locked read access to a BEAM resource |
+| `{:resource_mut, :name}` | `reference()` (arg) | `mut T` | Mutex-locked mutable access to a BEAM resource |
 
 ---
 
@@ -133,7 +137,33 @@ MyCalc.Native.risky_div(10, 0)
 
 ### BEAM Resources with GC Destructors
 
-Declare native stateful types with `resources:` and pass `{:resource, :counter}` in `args:` or `returns:`:
+Declare native stateful `@repr(C)` types with `resources:` and bind them with `{:new_resource, :counter}`, `{:resource_mut, :counter}`, and `{:resource, :counter}`:
+
+```blood
+namespace my_store.state
+
+@derive(Copy)
+@repr(C)
+pub struct Counter {
+    pub value: i64
+}
+
+pub fn new(initial: i64) -> Counter {
+    Counter { value: initial }
+}
+
+pub fn inc(mut c: Counter, delta: i64) -> i64 {
+    c.value = c.value + delta
+    c.value
+}
+
+pub fn get(c: Counter) -> i64 {
+    c.value
+}
+
+pub fn counter_dtor(_c: Counter) {
+}
+```
 
 ```elixir
 defmodule MyApp.Store do
@@ -145,8 +175,9 @@ defmodule MyApp.Store do
       {:counter, blood_type: "my_store.state.Counter", dtor: "my_store.state.counter_dtor"}
     ],
     nifs: [
-      {:new, 1, blood: "my_store.state.new", args: [:i64], returns: {:resource, :counter}},
-      {:inc, 2, blood: "my_store.state.inc", args: [{:resource, :counter}, :i64], returns: :i64}
+      {:new, 1, blood: "my_store.state.new", args: [:i64], returns: {:new_resource, :counter}},
+      {:inc, 2, blood: "my_store.state.inc", args: [{:resource_mut, :counter}, :i64], returns: :i64},
+      {:get, 1, blood: "my_store.state.get", args: [{:resource, :counter}], returns: :i64}
     ]
 end
 ```
