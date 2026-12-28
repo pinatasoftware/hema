@@ -193,16 +193,9 @@ defmodule Mix.Tasks.Hema.New do
         package: :#{package_name},
         path: #{inspect(rel_pkg_dir)},
         nifs: [
-          {:identity, 1, kind: :identity},
-          {:add, 2,
-           blood: "#{package_name}.ops.add_i64",
-           args: [:i64, :i64],
-           returns: {:result, :i64},
-           fails: :overflow},
-          {:greet, 1,
-           blood: "#{package_name}.ops.greet",
-           args: [:string],
-           returns: :string}
+          {:identity, kind: :identity},
+          {:add, blood: "#{package_name}.ops.add_i64"},
+          {:greet, blood: "#{package_name}.ops.greet"}
         ]
     end
     """

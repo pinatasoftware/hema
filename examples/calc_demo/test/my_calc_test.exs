@@ -3,16 +3,20 @@ defmodule MyCalcTest do
 
   test "README Quick Start examples work end-to-end" do
     assert MyCalc.Native.identity({:hello, <<"blood">>}) === {:hello, <<"blood">>}
-    assert MyCalc.Native.add(20, 22) == 42
-    assert MyCalc.Native.risky_div(84, 2) == 42
+    assert MyCalc.Native.add(20, 22) === {:ok, 42}
+    assert MyCalc.Native.add(9_223_372_036_854_775_807, 1) === {:error, :overflow}
+
+    assert MyCalc.Native.add_bang(20, 22) == 42
 
     assert_raise ArgumentError, fn ->
-      MyCalc.Native.add(9_223_372_036_854_775_807, 1)
+      MyCalc.Native.add_bang(9_223_372_036_854_775_807, 1)
     end
 
     assert_raise ArgumentError, fn ->
       MyCalc.Native.add(:not_an_int, 1)
     end
+
+    assert MyCalc.Native.risky_div(84, 2) == 42
 
     caught =
       try do
@@ -26,7 +30,7 @@ defmodule MyCalcTest do
     assert msg =~ "division_by_zero"
 
     # VM remains healthy after trap
-    assert MyCalc.Native.add(100, -58) == 42
+    assert MyCalc.Native.add(100, -58) === {:ok, 42}
   end
 
   test "README BEAM Resource example (MyApp.Store) works and coexists with MyCalc.Native" do
@@ -38,6 +42,6 @@ defmodule MyCalcTest do
     assert MyApp.Store.get(ref) == 42
 
     # Both Blood cdylib libraries coexist in the same BEAM VM
-    assert MyCalc.Native.add(20, 22) == 42
+    assert MyCalc.Native.add(20, 22) === {:ok, 42}
   end
 end

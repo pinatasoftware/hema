@@ -23,7 +23,7 @@ defmodule Hema.NewTaskTest do
       assert ex_src =~ "defmodule DemoApp.DemoNif do"
       assert ex_src =~ "otp_app: :demo_app"
       assert ex_src =~ "package: :demo_nif"
-      assert ex_src =~ "returns: {:result, :i64}"
+      assert ex_src =~ ~s|{:add, blood: "demo_nif.ops.add_i64"}|
 
       # Refuses to overwrite without --force
       assert_raise Mix.Error, ~r/already exists/, fn ->

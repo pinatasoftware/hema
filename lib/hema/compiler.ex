@@ -8,7 +8,7 @@ defmodule Hema.Compiler do
   (`Hema.Codegen`).
   """
 
-  alias Hema.{Codegen, Config, Effects}
+  alias Hema.{Codegen, Config, Effects, Signature}
 
   @type compile_status :: :compiled | :cached | :skipped
 
@@ -29,19 +29,32 @@ defmodule Hema.Compiler do
       blood_bin = resolve_blood_binary!(config.blood)
       blood_version = query_blood_version!(blood_bin)
 
-      if config.nifs != nil do
-        analyses =
-          introspect_effects(
-            blood_bin,
-            package_dir,
-            config.nifs,
-            config.resources,
-            config.structs,
-            config.enums
-          )
+      config =
+        if config.nifs != nil do
+          {analyses, errors} =
+            introspect_effects(
+              blood_bin,
+              package_dir,
+              config.nifs,
+              config.resources
+            )
 
-        Codegen.write_if_changed!(config, package_dir, analyses)
-      end
+          resolved_nifs =
+            resolve_inferred_nifs!(
+              config.nifs,
+              config.resources,
+              config.structs,
+              config.enums,
+              analyses,
+              errors
+            )
+
+          resolved_cfg = %{config | nifs: resolved_nifs}
+          Codegen.write_if_changed!(resolved_cfg, package_dir, analyses)
+          resolved_cfg
+        else
+          config
+        end
 
       source_files = collect_source_files(package_dir)
       target_path = Config.artifact_path(config, root)
@@ -109,21 +122,81 @@ defmodule Hema.Compiler do
     |> Enum.sort()
   end
 
-  defp introspect_effects(blood_bin, package_dir, nifs, resources, structs, enums) do
-    specs = Codegen.normalize_nifs!(nifs, resources, structs, enums)
+  defp introspect_effects(blood_bin, package_dir, nifs, resources) do
     res_specs = Codegen.normalize_resources!(resources)
 
-    nif_fns = specs |> Enum.filter(&(&1.kind == :typed)) |> Enum.map(& &1.blood)
+    nif_fns =
+      nifs
+      |> Enum.map(&extract_blood_fn_from_nif/1)
+      |> Enum.reject(&is_nil/1)
+
     dtor_fns = res_specs |> Enum.map(& &1.dtor) |> Enum.reject(&is_nil/1)
 
     (nif_fns ++ dtor_fns)
     |> Enum.uniq()
-    |> Enum.reduce(%{}, fn blood_fn, acc ->
+    |> Enum.reduce({%{}, %{}}, fn blood_fn, {ok_acc, err_acc} ->
       case Effects.inspect_function(blood_bin, package_dir, blood_fn) do
-        {:ok, analysis} -> Map.put(acc, blood_fn, analysis)
-        {:error, _reason} -> acc
+        {:ok, analysis} -> {Map.put(ok_acc, blood_fn, analysis), err_acc}
+        {:error, reason} -> {ok_acc, Map.put(err_acc, blood_fn, reason)}
       end
     end)
+  end
+
+  defp extract_blood_fn_from_nif({_name, opts}) when is_list(opts), do: Keyword.get(opts, :blood)
+  defp extract_blood_fn_from_nif({_name, _arity, opts}) when is_list(opts), do: Keyword.get(opts, :blood)
+  defp extract_blood_fn_from_nif(_), do: nil
+
+  defp resolve_inferred_nifs!(nifs, resources, structs, enums, analyses, errors)
+       when is_list(nifs) do
+    type_ctx = %{
+      resources: Codegen.normalize_resources!(resources),
+      structs: Codegen.normalize_structs!(structs),
+      enums: Codegen.normalize_enums!(enums)
+    }
+
+    Enum.map(nifs, fn
+      {name, opts} when is_atom(name) and is_list(opts) ->
+        case Keyword.get(opts, :kind, :typed) do
+          :identity ->
+            {name, 1, opts}
+
+          :thread_type ->
+            {name, 0, opts}
+
+          :typed ->
+            infer_entry!(name, nil, opts, type_ctx, analyses, errors)
+
+          _ ->
+            {name, 0, opts}
+        end
+
+      {name, arity, opts} when is_atom(name) and is_integer(arity) and is_list(opts) ->
+        kind = Keyword.get(opts, :kind, :typed)
+
+        if kind == :typed and (not Keyword.has_key?(opts, :args) or not Keyword.has_key?(opts, :returns)) do
+          infer_entry!(name, arity, opts, type_ctx, analyses, errors)
+        else
+          {name, arity, opts}
+        end
+
+      other ->
+        other
+    end)
+  end
+
+  defp infer_entry!(name, explicit_arity, opts, type_ctx, analyses, errors) do
+    blood_fn = Keyword.fetch!(opts, :blood)
+
+    case Map.get(analyses, blood_fn) do
+      %{signature: sig_text} ->
+        Signature.infer_nif_opts(name, explicit_arity, opts, sig_text, type_ctx)
+
+      nil ->
+        reason = Map.get(errors, blood_fn, "unknown error")
+
+        raise ArgumentError,
+              "Hema could not introspect Blood signature for `#{blood_fn}` (NIF `#{name}`): #{reason}"
+    end
   end
 
   defp walk_blood_files(dir) do

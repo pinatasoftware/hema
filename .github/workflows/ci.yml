@@ -18,6 +18,10 @@ jobs:
             os: ubuntu-24.04
             blood_tarball: blood-0.0.24-linux-x86_64.tar.gz
             blood_sha256: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
+          - name: Linux arm64 (OTP 29.1.1 / Elixir 1.20.4 / Blood 0.0.24)
+            os: ubuntu-24.04-arm
+            blood_tarball: blood-0.0.24-linux-arm64.tar.gz
+            blood_sha256: 668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9
           - name: macOS arm64 (OTP 29.1.1 / Elixir 1.20.4 / Blood 0.0.24)
             os: macos-15
             blood_tarball: blood-0.0.24-macos-arm64.tar.gz
@@ -77,6 +81,7 @@ jobs:
           (cd test/fixtures/hema_calc && blood check)
           (cd test/fixtures/hema_types && blood check)
           (cd test/fixtures/hema_m5 && blood check)
+          (cd test/fixtures/hema_auto && blood check)
 
       - name: Audit zero C/C++/bridge files
         shell: bash

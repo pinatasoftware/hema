@@ -16,7 +16,7 @@ Application code stays in idiomatic, typed Blood unaware of ERTS internals. Hema
 - **Pure Blood & Elixir end-to-end:** Everything native—including generated NIF entry points and codecs—is written in Blood and compiled directly via `blood build --emit cdylib`.
 - **Direct BEAM ABI integration:** Exports `nif_init`, resolves `enif_*` symbols dynamically from the hosting BEAM process at load time, and loads via `:erlang.load_nif/2`.
 - **Pure-Blood trap firewall (~10 ns overhead):** Generated nested `@c_fn` wrappers intercept Blood runtime traps (`integer_overflow`, `division_by_zero`, `bounds_check`, `assertion_failed`) and translate them into catchable `{:blood_trap, code, msg}` Erlang exceptions so `0` (`THE_NON_VALUE`) is never returned to BEAM.
-- **Effect-aware scheduling:** Introspects compiler-verified Blood `needs { ... }` rows via `blood --json show --sig` to wire least-privilege `std.sys.*` layers and automatically route I/O-capable NIFs onto BEAM dirty I/O schedulers (`schedule: :auto`).
+- **Automatic signature & effect inference:** Introspects Blood's compiler-verified signatures via `blood --json show --sig` to infer NIF arities, `args:`, `returns:`, `fails:`, `timeslice:`, `send:`, least-privilege `std.sys.*` layers, and dirty I/O scheduling (`schedule: :auto`)—with zero type repetition in Elixir.
 - **Incremental Mix workflow & multi-NIF isolation:** SHA-256 fingerprinting over sources, manifests, flags, target triple, and compiler version; `@external_resource` tracking; `mix hema.clean`; precompiled loading (`skip_compilation?: true`); and automatic `--rt-prefix` isolation so multiple Blood NIF libraries coexist cleanly in one VM.
 
 ---
@@ -92,6 +92,8 @@ Package {
 
 ### 3. Bind and load in Elixir (`use Hema`)
 
+Hema automatically infers arities, argument/return types, `fails:` effects, and trailing `timeslice`/`send` callbacks from the Blood compiler—explicit options are only needed when overriding a mapping (e.g., `:atom`, `:pid`, `:iolist`, or raising `ArgumentError` instead of `{:error, reason}`):
+
 ```elixir
 defmodule MyCalc.Native do
   use Hema,
@@ -99,9 +101,10 @@ defmodule MyCalc.Native do
     package: :my_calc,
     path: "native/my_calc",
     nifs: [
-      {:identity, 1, kind: :identity},
-      {:add, 2, blood: "my_calc.ops.add_i64", args: [:i64, :i64], returns: :i64, fails: :overflow},
-      {:risky_div, 2, blood: "my_calc.ops.risky_div", args: [:i64, :i64], returns: :i64}
+      {:identity, kind: :identity},
+      {:add, blood: "my_calc.ops.add_i64"},
+      {:add_bang, blood: "my_calc.ops.add_i64", returns: :i64},
+      {:risky_div, blood: "my_calc.ops.risky_div"}
     ]
 end
 ```
@@ -110,9 +113,12 @@ At compile time, Hema generates `hema_nif_gen.blood` inside the Blood package, b
 
 ```elixir
 MyCalc.Native.add(20, 22)
-#=> 42
+#=> {:ok, 42}
 
 MyCalc.Native.add(9_223_372_036_854_775_807, 1)
+#=> {:error, :overflow}
+
+MyCalc.Native.add_bang(9_223_372_036_854_775_807, 1)
 #=> ** (ArgumentError) argument error
 
 MyCalc.Native.risky_div(10, 0)
