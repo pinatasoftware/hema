@@ -9,14 +9,8 @@ defmodule Hema.NativeTest do
       ebin_dir = Path.dirname(:code.which(Hema.Native)) |> to_string()
 
       {out, status} =
-        System.cmd(
-          "timeout",
+        Hema.TestSupport.run_elixir(
           [
-            "--foreground",
-            "-k",
-            "2s",
-            "15s",
-            "elixir",
             "-pa",
             ebin_dir,
             "-e",
@@ -27,7 +21,7 @@ defmodule Hema.NativeTest do
             IO.puts("DISPOSABLE_BEAM_OK")
             """
           ],
-          stderr_to_stdout: true
+          15_000
         )
 
       assert status == 0, "Disposable BEAM load failed (status #{status}):\n#{out}"

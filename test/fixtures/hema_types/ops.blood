@@ -110,3 +110,43 @@ pub fn file_byte_count(path: str) -> i64 needs { std.sys.Fs } fails { std.sys.Io
     let bytes = std.sys.Fs.read(path)?
     bytes.len().to_i64()
 }
+
+// ---- Option<T>, :ok, and {:result, T} codecs ----
+
+pub fn opt_inc(x: Option<i64>) -> Option<i64> {
+    match x {
+        .Some(v) => .Some(v + 1i64)
+        .None => .None
+    }
+}
+
+pub fn opt_list(xs: Vec<Option<str>>) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = Vec.with_capacity(xs.len())
+    for item in xs {
+        match item {
+            .Some(s) => out.push(.Some("${s}!"))
+            .None => out.push(.None)
+        }
+    }
+    out
+}
+
+pub fn checked_add_result(a: i64, b: i64) -> i64 fails { std.Overflow } {
+    std.i64.checked_add(a, b)?
+}
+
+pub fn find_positive(xs: Vec<i64>) -> i64 fails { std.NotFound } {
+    for x in xs {
+        if x > 0i64 { return x }
+    }
+    fail std.NotFound {}
+}
+
+pub fn validate_non_empty(s: str) fails { std.Malformed } {
+    if s.len() == 0u64 {
+        fail std.Malformed { at: 0u64 }
+    }
+}
+
+pub fn noop_ok() {
+}

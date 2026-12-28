@@ -41,6 +41,14 @@ Install the [Blood](https://github.com/anomalyco/blood/releases) compiler (`0.0.
 
 > A complete runnable Mix project matching this guide is included in [`examples/calc_demo/`](examples/calc_demo/).
 
+You can scaffold a new Blood NIF package and Elixir binding module in one command:
+
+```sh
+mix hema.new my_calc
+```
+
+Or create the files manually:
+
 ### 1. Write pure Blood logic (`native/my_calc/ops.blood`)
 
 Your Blood functions take and return ordinary typed values with no ERTS boilerplate:
@@ -127,6 +135,9 @@ MyCalc.Native.risky_div(10, 0)
 | `{:tuple, [...]}` | `tuple()` | `(T1, T2, ...)` | Recursive; enforces exact arity and element types |
 | `{:list, elem}` | `list()` | `Vec<T>` | Recursive; supports empty lists, rejects improper lists |
 | `{:map, k, v}` | `map()` | `Map<K, V>` | Recursive via `enif_map_iterator_*` |
+| `{:option, elem}` | `val \| nil` | `Option<T>` | Recursive; maps `nil` <-> `.None` and values <-> `.Some(v)` |
+| `:ok` | `:ok` (return) | `()` | For side-effecting / unit Blood functions |
+| `{:result, T}` | `{:ok, val} \| {:error, reason}` (return) | `T fails { ... }` | Maps Blood `fails:` (`:overflow`, `:not_found`, `:io`, `:malformed`) to `:error` tuples (`{:result, :ok}` returns `:ok \| {:error, reason}`) |
 | `{:new_resource, :name}` | `reference()` (return) | `T` (`@repr(C)` `Copy`) | Allocates a BEAM GC-managed resource |
 | `{:resource, :name}` | `reference()` (arg) | `T` | Mutex-locked read access to a BEAM resource |
 | `{:resource_mut, :name}` | `reference()` (arg) | `mut T` | Mutex-locked mutable access to a BEAM resource |
@@ -221,6 +232,9 @@ mix test --warnings-as-errors
 
 # Run native Blood type-checks and unit tests
 (cd native/hema_native && blood check && blood test)
+
+# Scaffold a new Blood NIF package and Elixir module
+mix hema.new my_calc
 
 # Remove compiled native libraries and incremental build fingerprints
 mix hema.clean

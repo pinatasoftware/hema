@@ -7,9 +7,21 @@ on:
     branches: [main]
 
 jobs:
-  test-linux-x86_64:
-    name: Linux x86_64 (OTP 29.1.1 / Elixir 1.20.4 / Blood 0.0.24)
-    runs-on: ubuntu-24.04
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64 (OTP 29.1.1 / Elixir 1.20.4 / Blood 0.0.24)
+            os: ubuntu-24.04
+            blood_tarball: blood-0.0.24-linux-x86_64.tar.gz
+            blood_sha256: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
+          - name: macOS arm64 (OTP 29.1.1 / Elixir 1.20.4 / Blood 0.0.24)
+            os: macos-15
+            blood_tarball: blood-0.0.24-macos-arm64.tar.gz
+            blood_sha256: 092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7
 
     steps:
       - name: Checkout
@@ -22,34 +34,43 @@ jobs:
           elixir-version: "1.20.4"
 
       - name: Install Blood 0.0.24
+        shell: bash
         run: |
           set -euo pipefail
           BLOOD_DIR="$HOME/.local/share/blood-0.0.24"
-          TARBALL="blood-0.0.24-linux-x86_64.tar.gz"
-          EXPECTED_SHA="e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94"
+          TARBALL="${{ matrix.blood_tarball }}"
+          EXPECTED_SHA="${{ matrix.blood_sha256 }}"
           mkdir -p "$BLOOD_DIR"
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.24/${TARBALL}" -o "/tmp/${TARBALL}"
-          echo "${EXPECTED_SHA}  /tmp/${TARBALL}" | sha256sum -c -
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "${EXPECTED_SHA}  /tmp/${TARBALL}" | sha256sum -c -
+          else
+            echo "${EXPECTED_SHA}  /tmp/${TARBALL}" | shasum -a 256 -c -
+          fi
           tar -xzf "/tmp/${TARBALL}" -C "$BLOOD_DIR"
           rm -f "/tmp/${TARBALL}"
           echo "$BLOOD_DIR" >> "$GITHUB_PATH"
           "$BLOOD_DIR/blood" --version
 
       - name: Verify pure-Elixir library build (dev env)
+        shell: bash
         run: |
           MIX_ENV=dev mix compile --warnings-as-errors
           test -z "$(ls -A priv/native 2>/dev/null || true)"
 
       - name: Run full M0-M4 ExUnit suite
+        shell: bash
         run: mix test --warnings-as-errors
 
       - name: Run standalone README example project
+        shell: bash
         run: |
           cd examples/calc_demo
           mix deps.get
           mix test --warnings-as-errors
 
       - name: Run Blood checks and unit tests
+        shell: bash
         run: |
           (cd native/hema_native && blood check && blood test)
           (cd native/hema_safety_probe && blood check)
@@ -57,6 +78,7 @@ jobs:
           (cd test/fixtures/hema_types && blood check)
 
       - name: Audit zero C/C++/bridge files
+        shell: bash
         run: |
           FOUND=$(find . -not -path './.git/*' \( -name '*.c' -o -name '*.h' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' -o -name '*.rs' \))
           if [ -n "$FOUND" ]; then

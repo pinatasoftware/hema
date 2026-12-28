@@ -118,14 +118,8 @@ defmodule Hema.M3TypesTest do
       ebin_dir = Path.dirname(:code.which(Hema.TypesFixture)) |> to_string()
 
       {out, status} =
-        System.cmd(
-          "timeout",
+        Hema.TestSupport.run_elixir(
           [
-            "--foreground",
-            "-k",
-            "2s",
-            "15s",
-            "elixir",
             "-pa",
             ebin_dir,
             "-e",
@@ -144,7 +138,7 @@ defmodule Hema.M3TypesTest do
             IO.puts("GC_DONE")
             """
           ],
-          stderr_to_stdout: true
+          15_000
         )
 
       assert status == 0, "Resource GC probe failed (status #{status}):\n#{out}"
@@ -208,6 +202,43 @@ defmodule Hema.M3TypesTest do
       assert cpu_analysis.has_io? == false
       assert cpu_analysis.needs == []
       assert {:normal, []} = Effects.resolve_schedule(:auto, "hema_types.ops.pure_cpu_sum", :pure_cpu_sum, cpu_analysis)
+    end
+  end
+
+  describe "Option<T>, :ok, and {:result, T} codecs" do
+    test "options round-trip nil <-> .None and values <-> .Some(v), including nested lists" do
+      assert Hema.TypesFixture.opt_inc(nil) === nil
+      assert Hema.TypesFixture.opt_inc(41) === 42
+      assert_raise ArgumentError, fn -> Hema.TypesFixture.opt_inc("bad") end
+
+      assert Hema.TypesFixture.opt_list(["a", nil, "b"]) === ["a!", nil, "b!"]
+      assert Hema.TypesFixture.opt_list([]) === []
+      assert_raise ArgumentError, fn -> Hema.TypesFixture.opt_list([nil, 123]) end
+    end
+
+    test "returns: :ok and returns: {:result, T} map Blood fails effects to idiomatic Elixir tuples" do
+      assert Hema.TypesFixture.noop_ok() === :ok
+
+      assert Hema.TypesFixture.checked_add_result(20, 22) === {:ok, 42}
+
+      assert Hema.TypesFixture.checked_add_result(9_223_372_036_854_775_807, 1) ===
+               {:error, :overflow}
+
+      assert Hema.TypesFixture.find_positive([-3, 0, 7, 9]) === {:ok, 7}
+      assert Hema.TypesFixture.find_positive([-3, 0, -1]) === {:error, :not_found}
+
+      assert Hema.TypesFixture.validate_non_empty("hema") === :ok
+      assert Hema.TypesFixture.validate_non_empty("") === {:error, :malformed}
+
+      tmp = Path.join(System.tmp_dir!(), "hema_res_io_#{System.unique_integer([:positive])}.txt")
+      File.write!(tmp, "abc")
+
+      try do
+        assert Hema.TypesFixture.file_byte_count_result(tmp) === {:ok, 3}
+        assert Hema.TypesFixture.file_byte_count_result("/nonexistent/hema_res_path") === {:error, :io_error}
+      after
+        File.rm(tmp)
+      end
     end
   end
 end

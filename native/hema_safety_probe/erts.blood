@@ -17,7 +17,10 @@ priv const SIZEOF_ERL_NIF_RESOURCE_TYPE_INIT: u64 = 40u64
 priv const ERL_NIF_DIRTY_JOB_CPU_BOUND: u32 = 1u32
 priv const ERL_NIF_DIRTY_JOB_IO_BOUND: u32 = 2u32
 
-priv const RTLD_DEFAULT: u64 = 0u64
+// POSIX RTLD_DEFAULT: ((void *)0) on Linux glibc, ((void *)-2) on macOS/Darwin.
+priv fn rtld_default() -> u64 {
+    if std.os.target() is .MacOs { 0xFFFF_FFFF_FFFF_FFFEu64 } else { 0u64 }
+}
 
 @derive(Copy)
 @repr(C)
@@ -110,13 +113,13 @@ priv fn cstr_ptr(s: std.ffi.CStr) -> std.ffi.Ptr<u8> needs { std.Unsafe } {
 }
 
 priv fn badarg_dynamic(env_raw: u64) -> u64 needs { LibcSys, ErtsCall } {
-    let fp = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_badarg")
+    let fp = LibcSys.dlsym(rtld_default(), c"enif_make_badarg")
     if fp == 0u64 { return 0u64 }
     ErtsCall.make_badarg(fp, env_raw)
 }
 
 priv fn load_priv(env_raw: u64) -> Option<ProbePriv> needs { std.Unsafe, LibcSys, ErtsCall } {
-    let pd_fp = LibcSys.dlsym(RTLD_DEFAULT, c"enif_priv_data")
+    let pd_fp = LibcSys.dlsym(rtld_default(), c"enif_priv_data")
     if pd_fp == 0u64 { return .None }
     let raw = ErtsCall.priv_data(pd_fp, env_raw)
     if raw == 0u64 { return .None }
@@ -185,15 +188,15 @@ priv fn hema_probe_load(
             let .Some(env_ptr) = env else { return 1i32 }
             let .Some(priv_slot) = priv_data else { return 1i32 }
 
-            let get_long = LibcSys.dlsym(RTLD_DEFAULT, c"enif_get_long")
-            let make_long = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_long")
-            let make_int = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_int")
-            let make_badarg = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_badarg")
-            let raise_exception = LibcSys.dlsym(RTLD_DEFAULT, c"enif_raise_exception")
-            let make_atom = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_atom")
-            let make_new_binary = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_new_binary")
-            let make_tuple = LibcSys.dlsym(RTLD_DEFAULT, c"enif_make_tuple_from_array")
-            let thread_type = LibcSys.dlsym(RTLD_DEFAULT, c"enif_thread_type")
+            let get_long = LibcSys.dlsym(rtld_default(), c"enif_get_long")
+            let make_long = LibcSys.dlsym(rtld_default(), c"enif_make_long")
+            let make_int = LibcSys.dlsym(rtld_default(), c"enif_make_int")
+            let make_badarg = LibcSys.dlsym(rtld_default(), c"enif_make_badarg")
+            let raise_exception = LibcSys.dlsym(rtld_default(), c"enif_raise_exception")
+            let make_atom = LibcSys.dlsym(rtld_default(), c"enif_make_atom")
+            let make_new_binary = LibcSys.dlsym(rtld_default(), c"enif_make_new_binary")
+            let make_tuple = LibcSys.dlsym(rtld_default(), c"enif_make_tuple_from_array")
+            let thread_type = LibcSys.dlsym(rtld_default(), c"enif_thread_type")
 
             if get_long == 0u64 || make_long == 0u64 || make_int == 0u64 || make_badarg == 0u64
                 || raise_exception == 0u64 || make_atom == 0u64 || make_new_binary == 0u64

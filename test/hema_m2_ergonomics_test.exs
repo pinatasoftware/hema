@@ -44,10 +44,20 @@ defmodule Hema.M2ErgonomicsTest do
       assert Hema.CalcFixture.mul(6, 7) == 42
 
       so_path = Path.expand("priv/native/libhema_calc.so")
-      {syms, 0} = System.cmd("nm", ["-D", so_path])
-      assert syms =~ " T nif_init"
-      assert syms =~ " T hema_calc_last_trap_code"
-      refute syms =~ " T blood_last_trap_code"
+
+      case :os.type() do
+        {:unix, :darwin} ->
+          {syms, 0} = System.cmd("nm", ["-gU", so_path])
+          assert syms =~ " T _nif_init"
+          assert syms =~ " T _hema_calc_last_trap_code"
+          refute syms =~ " T _blood_last_trap_code"
+
+        _ ->
+          {syms, 0} = System.cmd("nm", ["-D", so_path])
+          assert syms =~ " T nif_init"
+          assert syms =~ " T hema_calc_last_trap_code"
+          refute syms =~ " T blood_last_trap_code"
+      end
     end
   end
 

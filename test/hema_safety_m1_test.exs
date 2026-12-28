@@ -12,14 +12,8 @@ defmodule Hema.SafetyM1Test do
       lib_path = to_string(probe_lib_path())
 
       {_out, status} =
-        System.cmd(
-          "timeout",
+        Hema.TestSupport.run_elixir(
           [
-            "--foreground",
-            "-k",
-            "1s",
-            "3s",
-            "elixir",
             "-e",
             """
             defmodule Hema.SafetyProbe do
@@ -38,7 +32,7 @@ defmodule Hema.SafetyM1Test do
             Hema.SafetyProbe.unguarded_trap()
             """
           ],
-          stderr_to_stdout: true
+          3_000
         )
 
       # Returning 0 (THE_NON_VALUE) without a pending exception never returns normally.
@@ -122,14 +116,8 @@ defmodule Hema.SafetyM1Test do
       lib_path = to_string(probe_lib_path())
 
       {out, status} =
-        System.cmd(
-          "timeout",
+        Hema.TestSupport.run_elixir(
           [
-            "--foreground",
-            "-k",
-            "2s",
-            "15s",
-            "elixir",
             "-e",
             """
             lib_path = #{inspect(String.to_charlist(lib_path))}
@@ -149,22 +137,23 @@ defmodule Hema.SafetyM1Test do
                 end
               end)
 
+            has_proc_maps? = File.regular?("/proc/self/maps")
             mapped? = fn -> File.read!("/proc/self/maps") |> String.contains?("libhema_safety_probe.so") end
-            false = mapped?.()
+            if has_proc_maps?, do: (false = mapped?.())
             :ok = Hema.SafetyProbe.init_nif(lib_path, 1)
             {:error, {:reload, _}} = Hema.SafetyProbe.init_nif(lib_path, 1)
-            true = mapped?.()
+            if has_proc_maps?, do: (true = mapped?.())
             _ = Hema.SafetyProbe.arena_work(64)
 
             {:module, Hema.SafetyProbe} = :code.load_binary(Hema.SafetyProbe, ~c"nofile", bin)
             _ = :code.purge(Hema.SafetyProbe)
             _ = :code.delete(Hema.SafetyProbe)
             _ = :code.purge(Hema.SafetyProbe)
-            false = mapped?.()
+            if has_proc_maps?, do: (false = mapped?.())
             IO.puts("UNLOAD_LIFECYCLE_OK")
             """
           ],
-          stderr_to_stdout: true
+          15_000
         )
 
       assert status == 0, "Disposable unload lifecycle probe failed (status #{status}):\n#{out}"

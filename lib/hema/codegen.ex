@@ -562,6 +562,37 @@ defmodule Hema.Codegen do
         }
     }
 
+    priv fn make_tagged_tuple2(api: ErtsApi, env_raw: u64, tag: std.ffi.CStr, payload: u64) -> u64
+        needs { std.Unsafe, LibcAlloc, ErtsCall }
+    {
+        let arr_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(2u64), std.ffi.CSize.from_u64(8u64))
+        if arr_raw == 0u64 { return ErtsCall.make_badarg(api.enif_make_badarg, env_raw) }
+        let arr = std.ffi.MutPtr.from_raw<u64>(arr_raw)
+        arr.write_at(0u64, ErtsCall.make_atom(api.enif_make_atom, env_raw, tag))
+        arr.write_at(1u64, payload)
+        let tup = ErtsCall.make_tuple_from_array(
+            api.enif_make_tuple_from_array,
+            env_raw,
+            std.ffi.Ptr.as_const(arr),
+            2u32,
+        )
+        LibcAlloc.free(arr_raw)
+        tup
+    }
+
+    priv fn make_ok_tuple(api: ErtsApi, env_raw: u64, val: u64) -> u64
+        needs { std.Unsafe, LibcAlloc, ErtsCall }
+    {
+        make_tagged_tuple2(api, env_raw, c"ok", val)
+    }
+
+    priv fn make_error_atom_tuple(api: ErtsApi, env_raw: u64, reason: std.ffi.CStr) -> u64
+        needs { std.Unsafe, LibcAlloc, ErtsCall }
+    {
+        let reason_atom = ErtsCall.make_atom(api.enif_make_atom, env_raw, reason)
+        make_tagged_tuple2(api, env_raw, c"error", reason_atom)
+    }
+
     priv fn decode_binary(api: ErtsApi, env_raw: u64, term: u64) -> Option<Vec<u8>>
         needs { std.Unsafe, ErtsCall }
     {
@@ -952,12 +983,7 @@ defmodule Hema.Codegen do
         returns = Keyword.get(opts, :returns, :i64)
         validate_return_type!(returns, res_names)
 
-        fails = Keyword.get(opts, :fails)
-
-        unless fails in [nil, :overflow, :io, :malformed] do
-          raise ArgumentError,
-                "Unsupported Hema :fails option #{inspect(fails)} (use nil, :overflow, :io, or :malformed)"
-        end
+        fails = normalize_fails!(Keyword.get(opts, :fails))
 
         timeslice = Keyword.get(opts, :timeslice, false)
 
@@ -989,10 +1015,32 @@ defmodule Hema.Codegen do
           "Hema NIF entry must be {name_atom, arity, keyword_opts}, got: #{inspect(other)}"
   end
 
+  defp normalize_fails!(nil), do: []
+  defp normalize_fails!(f) when is_atom(f), do: normalize_fails!([f])
+
+  defp normalize_fails!(list) when is_list(list) do
+    Enum.each(list, fn f ->
+      unless f in [:overflow, :not_found, :io, :malformed] do
+        raise ArgumentError,
+              "Unsupported Hema :fails option #{inspect(f)} (use :overflow, :not_found, :io, or :malformed)"
+      end
+    end)
+
+    Enum.uniq(list)
+  end
+
+  defp normalize_fails!(other) do
+    raise ArgumentError,
+          "Unsupported Hema :fails option #{inspect(other)} (use nil, an atom, or a list of atoms)"
+  end
+
   defp validate_arg_type!(type, res_names) do
     case type do
       t when t in [:i64, :f64, :bool, :atom, :binary, :string] ->
         :ok
+
+      {:option, inner} ->
+        validate_value_type!(inner)
 
       {:tuple, elems} when is_list(elems) and elems != [] ->
         Enum.each(elems, &validate_value_type!(&1))
@@ -1021,8 +1069,17 @@ defmodule Hema.Codegen do
 
   defp validate_return_type!(type, res_names) do
     case type do
-      t when t in [:i64, :f64, :bool, :atom, :existing_atom, :binary, :string] ->
+      t when t in [:ok, :i64, :f64, :bool, :atom, :existing_atom, :binary, :string] ->
         :ok
+
+      {:option, inner} ->
+        validate_return_elem_type!(inner)
+
+      {:result, {:result, _}} ->
+        raise ArgumentError, "Nested {:result, {:result, ...}} is not supported"
+
+      {:result, inner} ->
+        validate_return_type!(inner, res_names)
 
       {:tuple, elems} when is_list(elems) and elems != [] ->
         Enum.each(elems, &validate_return_elem_type!(&1))
@@ -1045,6 +1102,7 @@ defmodule Hema.Codegen do
   end
 
   defp validate_value_type!(t) when t in [:i64, :f64, :bool, :atom, :binary, :string], do: :ok
+  defp validate_value_type!({:option, inner}), do: validate_value_type!(inner)
 
   defp validate_value_type!({:tuple, elems}) when is_list(elems) and elems != [] do
     Enum.each(elems, &validate_value_type!/1)
@@ -1064,6 +1122,8 @@ defmodule Hema.Codegen do
   defp validate_return_elem_type!(t)
        when t in [:i64, :f64, :bool, :atom, :existing_atom, :binary, :string],
        do: :ok
+
+  defp validate_return_elem_type!({:option, inner}), do: validate_return_elem_type!(inner)
 
   defp validate_return_elem_type!({:tuple, elems}) when is_list(elems) and elems != [] do
     Enum.each(elems, &validate_return_elem_type!/1)
@@ -1094,6 +1154,7 @@ defmodule Hema.Codegen do
   defp blood_type_str(:existing_atom), do: "str"
   defp blood_type_str(:binary), do: "Vec<u8>"
   defp blood_type_str(:string), do: "str"
+  defp blood_type_str({:option, inner}), do: "Option<#{blood_type_str(inner)}>"
 
   defp blood_type_str({:tuple, elems}) do
     "(#{Enum.map_join(elems, ", ", &blood_type_str/1)})"
@@ -1419,37 +1480,33 @@ defmodule Hema.Codegen do
 
     call_expr = "#{blood_fn}(#{Enum.join(call_arg_exprs, ", ")})"
 
+    result_mode? = match?({:result, _}, ret_type)
+
     wrapped_call =
       case fails do
-        nil ->
+        [] ->
           "let hema_ret = #{call_expr}"
 
-        :overflow ->
-          """
-          let hema_ret = try {
-                          #{call_expr}?
-                      } catch {
-                          std.Overflow => return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
-                      }
-          """
-          |> String.trim_trailing()
+        fail_list ->
+          arms =
+            Enum.map_join(fail_list, "\n", fn fail_kind ->
+              {pattern, reason} = fail_pattern_and_reason(fail_kind)
 
-        :io ->
-          """
-          let hema_ret = try {
-                          #{call_expr}?
-                      } catch {
-                          std.sys.IoError { .. } => return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
-                      }
-          """
-          |> String.trim_trailing()
+              action =
+                if result_mode? do
+                  "return make_error_atom_tuple(api, env_raw, c\"#{reason}\")"
+                else
+                  "return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)"
+                end
 
-        :malformed ->
+              "                #{pattern} => #{action}"
+            end)
+
           """
           let hema_ret = try {
                           #{call_expr}?
                       } catch {
-                          std.Malformed { .. } => return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+          #{arms}
                       }
           """
           |> String.trim_trailing()
@@ -1517,10 +1574,31 @@ defmodule Hema.Codegen do
     |> String.trim_trailing()
   end
 
+  defp fail_pattern_and_reason(:overflow), do: {"std.Overflow", "overflow"}
+  defp fail_pattern_and_reason(:not_found), do: {"std.NotFound", "not_found"}
+  defp fail_pattern_and_reason(:io), do: {"std.sys.IoError { .. }", "io_error"}
+  defp fail_pattern_and_reason(:malformed), do: {"std.Malformed { .. }", "malformed"}
+
   # ---- Recursive Decode Codegen ----
 
   defp render_decode_stmt(:i64, term_expr, var, indent, fail_stmt) do
     "#{indent}let .Some(#{var}) = decode_i64(api, env_raw, #{term_expr}) else { #{fail_stmt} }"
+  end
+
+  defp render_decode_stmt({:option, inner}, term_expr, var, indent, fail_stmt) do
+    inner_ty = blood_type_str(inner)
+    inner_decode = render_decode_stmt(inner, "#{var}_raw", "#{var}_val", indent <> "    ", fail_stmt)
+
+    """
+    #{indent}let #{var}_raw: u64 = #{term_expr}
+    #{indent}let #{var}: Option<#{inner_ty}> = if #{var}_raw == ErtsCall.make_atom(api.enif_make_atom, env_raw, c"nil") {
+    #{indent}    .None
+    #{indent}} else {
+    #{inner_decode}
+    #{indent}    .Some(move #{var}_val)
+    #{indent}}
+    """
+    |> String.trim_trailing()
   end
 
   defp render_decode_stmt(:f64, term_expr, var, indent, fail_stmt) do
@@ -1635,6 +1713,60 @@ defmodule Hema.Codegen do
 
   # ---- Recursive Encode Codegen ----
 
+  defp render_return_encode(:ok, val_expr, _res_map) do
+    """
+                let _ = #{val_expr}
+                ErtsCall.make_atom(api.enif_make_atom, env_raw, c"ok")
+    """
+    |> String.trim_trailing()
+  end
+
+  defp render_return_encode({:result, :ok}, val_expr, _res_map) do
+    """
+                let _ = #{val_expr}
+                ErtsCall.make_atom(api.enif_make_atom, env_raw, c"ok")
+    """
+    |> String.trim_trailing()
+  end
+
+  defp render_return_encode({:result, {:new_resource, rname}}, val_expr, res_map) do
+    r = Map.fetch!(res_map, rname)
+
+    """
+                let res_obj = ErtsCall.alloc_resource(
+                    api.enif_alloc_resource,
+                    api.#{r.api_field},
+                    std.ffi.CSize.from_u64(std.mem.size_of<#{r.box_type}>()),
+                )
+                if res_obj == 0u64 { return ErtsCall.make_badarg(api.enif_make_badarg, env_raw) }
+                let res_mtx = ErtsCall.mutex_create(api.enif_mutex_create, c"hema_res_#{r.name_str}")
+                if res_mtx == 0u64 {
+                    ErtsCall.release_resource(api.enif_release_resource, res_obj)
+                    return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+                }
+                std.ffi.MutPtr.from_raw<#{r.box_type}>(res_obj).write(
+                    #{r.box_type} { mtx: res_mtx, data: #{val_expr} },
+                )
+                let res_term = ErtsCall.make_resource(api.enif_make_resource, env_raw, res_obj)
+                ErtsCall.release_resource(api.enif_release_resource, res_obj)
+                make_ok_tuple(api, env_raw, res_term)
+    """
+    |> String.trim_trailing()
+  end
+
+  defp render_return_encode({:result, inner}, val_expr, _res_map) do
+    code =
+      render_encode_stmt(
+        inner,
+        val_expr,
+        "hema_out_term",
+        "            ",
+        "return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)"
+      )
+
+    "#{code}\n            make_ok_tuple(api, env_raw, hema_out_term)"
+  end
+
   defp render_return_encode({:new_resource, rname}, val_expr, res_map) do
     r = Map.fetch!(res_map, rname)
 
@@ -1675,6 +1807,22 @@ defmodule Hema.Codegen do
 
   defp render_encode_stmt(:i64, val_expr, out_var, indent, fail_stmt) do
     "#{indent}let .Some(#{out_var}) = encode_i64(api, env_raw, #{val_expr}) else { #{fail_stmt} }"
+  end
+
+  defp render_encode_stmt({:option, inner}, val_expr, out_var, indent, fail_stmt) do
+    inner_enc =
+      render_encode_stmt(inner, "#{out_var}_val", "#{out_var}_enc", indent <> "        ", fail_stmt)
+
+    """
+    #{indent}let #{out_var}: u64 = match #{val_expr} {
+    #{indent}    .None => ErtsCall.make_atom(api.enif_make_atom, env_raw, c"nil")
+    #{indent}    .Some(#{out_var}_val) => {
+    #{inner_enc}
+    #{indent}        #{out_var}_enc
+    #{indent}    }
+    #{indent}}
+    """
+    |> String.trim_trailing()
   end
 
   defp render_encode_stmt(:f64, val_expr, out_var, indent, fail_stmt) do

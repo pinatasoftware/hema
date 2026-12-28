@@ -31,8 +31,9 @@ defmodule Hema.M4PlatformTest do
         mode: :release
       ]
 
+      host_triple = Hema.TestSupport.host_target_triple()
       cfg_host = Config.from(Hema.Native, :hema, [], base_opts)
-      cfg_explicit = Config.from(Hema.Native, :hema, [], Keyword.put(base_opts, :target, "x86_64-unknown-linux-gnu"))
+      cfg_explicit = Config.from(Hema.Native, :hema, [], Keyword.put(base_opts, :target, host_triple))
 
       pkg_dir = Path.expand("native/hema_native")
       files = Compiler.collect_source_files(pkg_dir)
@@ -45,7 +46,7 @@ defmodule Hema.M4PlatformTest do
                  Hema.Native,
                  :hema,
                  [],
-                 Keyword.merge(base_opts, target: "x86_64-unknown-linux-gnu", force_rebuild?: true)
+                 Keyword.merge(base_opts, target: host_triple, force_rebuild?: true)
                )
     end
   end
@@ -63,14 +64,8 @@ defmodule Hema.M4PlatformTest do
 
       try do
         {out, status} =
-          System.cmd(
-            "timeout",
+          Hema.TestSupport.run_elixir(
             [
-              "--foreground",
-              "-k",
-              "2s",
-              "15s",
-              "elixir",
               "-pa",
               ebin_dir,
               "-e",
@@ -98,7 +93,7 @@ defmodule Hema.M4PlatformTest do
               IO.puts("PRECOMPILED_LOAD_OK")
               """
             ],
-            stderr_to_stdout: true
+            15_000
           )
 
         assert status == 0, "Precompiled NIF load failed (status #{status}):\n#{out}"
