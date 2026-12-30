@@ -9,6 +9,13 @@ Hema lets you write native functions in the [Blood](https://github.com/anomalyco
 
 Application code stays in idiomatic, typed Blood unaware of ERTS internals. Hema handles pure-Blood NIF registration code generation, incremental builds, trap interception, term codecs, BEAM resources, and effect-aware scheduler selection.
 
+<p align="center">
+  <a href="docs/assets/hema-promo.mp4">
+    <img src="docs/assets/hema-promo.gif" alt="Hema in 10 seconds: a Blood NIF built by Mix, called from iex, returning {:ok, 42}" width="960">
+  </a>
+</p>
+<p align="center"><sub>▶ <a href="docs/assets/hema-promo.mp4">Watch in full quality</a> · MP4, 1080p60, 10 s, with sound · rendered with <a href="https://github.com/anomalyco/bloodshot">Bloodshot</a></sub></p>
+
 ---
 
 ## Highlights
