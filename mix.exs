@@ -39,7 +39,7 @@ defmodule Hema.MixProject do
   defp package do
     [
       name: "hema",
-      licenses: ["MITNC-1.1"],
+      licenses: ["MIT"],
       links: %{
         "GitHub" => @source_url,
         "Blood" => "https://blood-lang.org"

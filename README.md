@@ -1,7 +1,7 @@
 # Hema
 
 [![CI](https://github.com/pinatasoftware/hema/actions/workflows/ci.yml/badge.svg)](https://github.com/pinatasoftware/hema/actions/workflows/ci.yml)
-[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **Pure Blood NIFs for the BEAM (Erlang & Elixir).**
 
@@ -304,6 +304,4 @@ mix hema.clean
 
 ## License
 
-Licensed under the **MIT + No Capture License (`MITNC-1.1`)** (`SPDX-License-Identifier: LicenseRef-MITNC-1.1`).
-
-MITNC-1.1 is a source-available license: it grants broad MIT-style rights (including commercial use, modification, distribution, and sublicensing) to general users while withholding rights from Excluded Parties engaged in asymmetric AI capture as defined in Section 2. See [LICENSE](LICENSE) for the full text.
+Licensed under the **MIT License** (`SPDX-License-Identifier: MIT`). See [LICENSE](LICENSE) for the full text.
