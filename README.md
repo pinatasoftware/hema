@@ -28,6 +28,12 @@ Application code stays in idiomatic, typed Blood unaware of ERTS internals. Hema
 
 ---
 
+## Benchmarks
+
+[Compare hema, Rustler and Elixir](https://github.com/pinatasoftware/hema/blob/main/docs/benchmarks.md)
+across binary, text, numeric and resource workloads. The standalone `bench/`
+project includes the Rustler baseline; hema itself does not require Rust.
+
 ## Installation
 
 Add `hema` to your dependencies in `mix.exs`:
