@@ -84,7 +84,8 @@ jobs:
       - name: Audit zero C/C++/bridge files
         shell: bash
         run: |
-          FOUND=$(find . -not -path './.git/*' \( -name '*.c' -o -name '*.h' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' -o -name '*.rs' \))
+          # Only the standalone Rustler comparison is exempt. It never ships with hema.
+          FOUND=$(find . -not -path './.git/*' -not -path './bench/native/hbench_rust/src/lib.rs' \( -name '*.c' -o -name '*.h' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' -o -name '*.rs' \))
           if [ -n "$FOUND" ]; then
             echo "Found forbidden source files:"
             echo "$FOUND"

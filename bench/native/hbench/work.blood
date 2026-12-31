@@ -1,0 +1,129 @@
+/// Benchmark workloads for the hema bindings.
+namespace hbench.work
+
+pub struct Point {
+    pub x: f64
+    pub y: f64
+}
+
+pub fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+pub fn sum(xs: Vec<f64>) -> f64 {
+    let t: f64 = 0.0
+    for x in xs {
+        t += x
+    }
+    t
+}
+
+pub fn xor(b: Vec<u8>) -> u8 {
+    let t: u8 = 0u8
+    for x in b {
+        t = t ^ x
+    }
+    t
+}
+
+pub fn scale(ps: Vec<Point>, k: f64) -> Vec<Point> {
+    let out = Vec.with_capacity<Point>(ps.len())
+    for p in ps {
+        out.push(Point { x: p.x * k, y: p.y * k })
+    }
+    out
+}
+
+pub fn words(text: str) -> Vec<str> {
+    std.text.splitn(text, " ", text.len() + 1u64)
+}
+
+pub fn upcase(move text: Vec<u8>) -> Vec<u8> {
+    let i: u64 = 0
+    while i < text.len() {
+        text[i] = std.text.ascii_upper(text[i])
+        i += 1
+    }
+    text
+}
+
+pub fn join(parts: Vec<str>) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(parts.len() * 8u64)
+    let first = true
+    for p in parts {
+        if !first {
+            out.push(44u8)
+        }
+        first = false
+        out.push_str(p)
+    }
+    out
+}
+
+pub fn frequencies(words: Vec<str>) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for w in words {
+        out.update_or_insert_str(w, || 1u64, |mut n| n += 1u64)
+    }
+    out
+}
+
+pub fn collatz(limit: u64) -> u64 {
+    let best: u64 = 0
+    for n in 1..=limit {
+        let x: u64 = n
+        let steps: u64 = 0
+        while x != 1 {
+            x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 }
+            steps += 1
+        }
+        if steps > best {
+            best = steps
+        }
+    }
+    best
+}
+
+// ---- Kept state across calls: an owned table (heap collections) and a Copy counter ----
+
+pub struct Table {
+    pub entries: Map<str, u64>
+}
+
+pub fn table_new(words: Vec<str>) -> Table {
+    Table { entries: frequencies(words) }
+}
+
+pub fn table_dtor(t: Table) needs { std.sys.Stdio } {
+    if t.entries.len() == 0xffffffffffffffffu64 {
+        std.sys.Stdio.eprintln("HBENCH_TABLE_DTOR")
+    }
+}
+
+pub fn table_lookup(t: Table, word: str) -> u64 {
+    match t.entries.get_cloned_str(word) {
+        .Some(n) => n
+        .None => 0u64
+    }
+}
+
+@derive(Copy)
+@repr(C)
+pub struct Counter {
+    pub value: i64
+}
+
+pub fn counter_new(initial: i64) -> Counter {
+    Counter { value: initial }
+}
+
+pub fn counter_bump(mut c: Counter, by: i64) -> i64 {
+    c.value = c.value + by
+    c.value
+}
+
+pub fn counter_dtor(c: Counter) needs { std.sys.Stdio } {
+    if c.value < 0i64 {
+        std.sys.Stdio.eprintln("HBENCH_COUNTER_DTOR")
+    }
+}
