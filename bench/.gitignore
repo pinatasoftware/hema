@@ -1,0 +1,13 @@
+_build/
+deps/
+native/hbench_rust/target/
+priv/native/*.so
+priv/native/*.dylib
+priv/native/*.dll
+native/*/.blood/
+native/*/.blood-store/
+native/hbench/hema_nif_gen.blood
+/tmp/
+/erl_crash.dump
+/results/run-*/
+/results/median.md

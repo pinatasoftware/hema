@@ -1,0 +1,19 @@
+[package]
+name = "hbench_rust"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "hbench_rust"
+crate-type = ["cdylib"]
+
+[dependencies.rustler]
+version = "0.38"
+features = ["nif_version_2_17"]
+
+# Mirror Blood's checked arithmetic: overflow traps in Blood, panics here.
+[profile.release]
+overflow-checks = true
+
+[workspace]
