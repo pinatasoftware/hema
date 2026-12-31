@@ -46,7 +46,7 @@ Install the [Blood](https://github.com/anomalyco/blood/releases) compiler (`0.0.
 
 ## Quick Start
 
-> A complete runnable Mix project matching this guide is included in [`examples/calc_demo/`](examples/calc_demo/).
+> A complete runnable Mix project matching this guide is included in [`examples/calc_demo/`](https://github.com/pinatasoftware/hema/tree/main/examples/calc_demo).
 
 You can scaffold a new Blood NIF package and Elixir binding module in one command:
 

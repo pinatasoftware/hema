@@ -10,3 +10,4 @@
 /test/fixtures/*/hema_nif_gen.blood
 *.beam
 erl_crash.dump
+/doc/
