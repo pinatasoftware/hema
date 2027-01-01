@@ -1,7 +1,7 @@
 defmodule Hema.MixProject do
   use Mix.Project
 
-  @version "0.1.0"
+  @version "0.2.0"
   @source_url "https://github.com/pinatasoftware/hema"
 
   def project do
@@ -45,8 +45,7 @@ defmodule Hema.MixProject do
         "Blood" => "https://blood-lang.org"
       },
       source_url: @source_url,
-      # Never ship locally built libraries: they are per-machine build outputs (see .gitignore).
-      exclude_patterns: ["priv/native/*.so", "priv/native/*.dylib", "priv/native/*.dll"]
+      files: ~w(lib mix.exs README.md LICENSE)
     ]
   end
 
