@@ -49,7 +49,7 @@ defmodule Hema.Compiler do
               errors
             )
 
-          resolved_cfg = %{config | nifs: resolved_nifs}
+          resolved_cfg = %{config | nifs: resolved_nifs, nif_analyses: analyses}
           Codegen.write_if_changed!(resolved_cfg, package_dir, analyses)
           resolved_cfg
         else
