@@ -39,6 +39,7 @@ defmodule Hema do
       @hema_load_data hema_config.load_data
       @hema_load_data_fun hema_config.load_data_fun
       @hema_nifs hema_config.nifs
+      @hema_analyses hema_config.nif_analyses
       @hema_resources hema_config.resources
       @hema_structs hema_config.structs
       @hema_enums hema_config.enums
@@ -65,10 +66,16 @@ defmodule Hema do
           quote do: apply(unquote(mod), unquote(fun), [])
       end
 
+    Module.register_attribute(env.module, :hema_audit, persist: true)
+
     stub_asts =
       if is_list(nifs) do
-        nifs
-        |> Hema.Codegen.normalize_nifs!(resources, structs, enums)
+        specs = Hema.Codegen.normalize_nifs!(nifs, resources, structs, enums)
+        analyses = Module.get_attribute(env.module, :hema_analyses)
+        metadata = Hema.Audit.metadata(specs, analyses, structs, enums)
+        Module.put_attribute(env.module, :hema_audit, metadata)
+
+        specs
         |> Enum.reject(fn %{name: name, arity: arity} ->
           Module.defines?(env.module, {name, arity})
         end)
@@ -87,6 +94,7 @@ defmodule Hema do
           end
         end)
       else
+        Module.put_attribute(env.module, :hema_audit, :unavailable)
         []
       end
 
