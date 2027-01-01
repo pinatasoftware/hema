@@ -140,3 +140,16 @@ pub fn stream_events(target: u64, count: i64, send_msg: (u64, Event) -> bool) ->
     }
     all_ok
 }
+
+pub fn score_step(target: u64, remaining: i64, credit: i64, send_msg: (u64, Event) -> bool) -> i64 {
+    let next = remaining
+    let sent = 0i64
+    while next > 0i64 && sent < credit {
+        if !send_msg(target, Event.Score(next)) {
+            return -1i64
+        }
+        next = next - 1i64
+        sent = sent + 1i64
+    }
+    next
+}
