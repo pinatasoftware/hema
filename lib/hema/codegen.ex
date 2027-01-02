@@ -226,7 +226,10 @@ defmodule Hema.Codegen do
     enum_specs = normalize_enums!(enums)
     raw_specs = normalize_nifs!(nifs, resources, structs, enums)
 
+    atoms = codec_atoms(struct_specs, enum_specs, raw_specs)
+
     type_ctx = %{
+      atoms: Map.new(atoms),
       structs: Map.new(struct_specs, &{&1.name, &1}),
       enums: Map.new(enum_specs, &{&1.name, &1})
     }
@@ -390,6 +393,7 @@ defmodule Hema.Codegen do
         enif_consume_timeslice: u64
         enif_thread_type: u64
     #{render_resource_api_fields(res_specs)}
+    #{Enum.map_join(atoms, "\n", fn {_, field} -> "    #{field}: u64" end)}
     }
 
     #{render_resource_boxes(res_specs)}
@@ -435,6 +439,7 @@ defmodule Hema.Codegen do
         @indirect fn make_sub_binary(fp: u64, env: u64, bin_term: u64, pos: std.ffi.CSize, size: std.ffi.CSize) -> u64;
         @indirect fn get_tuple(fp: u64, env: u64, term: u64, mut arity: i32, mut arr_out: u64) -> i32;
         @indirect fn make_tuple_from_array(fp: u64, env: u64, arr: std.ffi.Ptr<u64>, cnt: u32) -> u64;
+        @indirect fn make_tuple_from_slice(fp: u64, env: u64, @ptr arr: [u64], cnt: u32) -> u64;
         @indirect fn get_list_length(fp: u64, env: u64, term: u64, mut len: u32) -> i32;
         @indirect fn get_list_cell(fp: u64, env: u64, term: u64, mut head: u64, mut tail: u64) -> i32;
         @indirect fn make_list_from_array(fp: u64, env: u64, arr: Option<std.ffi.Ptr<u64>>, cnt: u32) -> u64;
@@ -443,6 +448,7 @@ defmodule Hema.Codegen do
         @indirect fn get_map_value(fp: u64, env: u64, map: u64, key: u64, mut val: u64) -> i32;
         @indirect fn make_new_map(fp: u64, env: u64) -> u64;
         @indirect fn make_map_from_arrays(fp: u64, env: u64, ks: std.ffi.Ptr<u64>, vs: std.ffi.Ptr<u64>, cnt: std.ffi.CSize, mut out: u64) -> i32;
+        @indirect fn make_map_from_slice(fp: u64, env: u64, @ptr ks: [u64], @ptr vs: [u64], cnt: std.ffi.CSize, mut out: u64) -> i32;
         @indirect fn map_iter_create(fp: u64, env: u64, map: u64, mut iter: ErlNifMapIterator, entry: u32) -> i32;
         @indirect fn map_iter_destroy(fp: u64, env: u64, mut iter: ErlNifMapIterator);
         @indirect fn map_iter_get_pair(fp: u64, env: u64, mut iter: ErlNifMapIterator, mut k: u64, mut v: u64) -> i32;
@@ -553,7 +559,7 @@ defmodule Hema.Codegen do
     priv fn raise_blood_trap(api: ErtsApi, env_raw: u64, code: i32) -> u64
         needs { std.Unsafe, LibcAlloc, BloodRtHooks, ErtsCall }
     {
-        let tag_term = ErtsCall.make_atom(api.enif_make_atom, env_raw, c"blood_trap")
+        let tag_term = api.atom_blood_trap
         let code_term = ErtsCall.make_int(api.enif_make_int, env_raw, code)
         let msg_term: u64 = match BloodRtHooks.last_trap_msg() {
             .Some(msg_ptr) => {
@@ -571,27 +577,19 @@ defmodule Hema.Codegen do
                     }
                     bin_term
                 } else {
-                    ErtsCall.make_atom(api.enif_make_atom, env_raw, c"oom")
+                    api.atom_oom
                 }
             }
-            .None => ErtsCall.make_atom(api.enif_make_atom, env_raw, c"no_message")
+            .None => api.atom_no_message
         }
 
-        let arr_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(3u64), std.ffi.CSize.from_u64(8u64))
-        if arr_raw == 0u64 {
-            return ErtsCall.raise_exception(api.enif_raise_exception, env_raw, tag_term)
-        }
-        let arr_mut = std.ffi.MutPtr.from_raw<u64>(arr_raw)
-        arr_mut.write_at(0u64, tag_term)
-        arr_mut.write_at(1u64, code_term)
-        arr_mut.write_at(2u64, msg_term)
-        let tuple_term = ErtsCall.make_tuple_from_array(
+        let arr: [u64; 3] = [tag_term, code_term, msg_term]
+        let tuple_term = ErtsCall.make_tuple_from_slice(
             api.enif_make_tuple_from_array,
             env_raw,
-            std.ffi.Ptr.as_const(arr_mut),
+            arr,
             3u32,
         )
-        LibcAlloc.free(arr_raw)
         ErtsCall.raise_exception(api.enif_raise_exception, env_raw, tuple_term)
     }
 
@@ -811,49 +809,36 @@ defmodule Hema.Codegen do
     priv fn decode_bool(api: ErtsApi, env_raw: u64, term: u64) -> Option<bool>
         needs { std.Unsafe, LibcAlloc, ErtsCall }
     {
-        let .Some(name) = decode_atom(api, env_raw, term) else { return .None }
-        if name == "true" { return .Some(true) }
-        if name == "false" { return .Some(false) }
+        if term == api.atom_true { return .Some(true) }
+        if term == api.atom_false { return .Some(false) }
         .None
     }
 
     priv fn encode_bool(api: ErtsApi, env_raw: u64, v: bool) -> Option<u64> needs { ErtsCall } {
         if v {
-            .Some(ErtsCall.make_atom(api.enif_make_atom, env_raw, c"true"))
+            .Some(api.atom_true)
         } else {
-            .Some(ErtsCall.make_atom(api.enif_make_atom, env_raw, c"false"))
+            .Some(api.atom_false)
         }
     }
 
-    priv fn make_tagged_tuple2(api: ErtsApi, env_raw: u64, tag: std.ffi.CStr, payload: u64) -> u64
+    priv fn make_tagged_tuple2(api: ErtsApi, env_raw: u64, tag: u64, payload: u64) -> u64
         needs { std.Unsafe, LibcAlloc, ErtsCall }
     {
-        let arr_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(2u64), std.ffi.CSize.from_u64(8u64))
-        if arr_raw == 0u64 { return ErtsCall.make_badarg(api.enif_make_badarg, env_raw) }
-        let arr = std.ffi.MutPtr.from_raw<u64>(arr_raw)
-        arr.write_at(0u64, ErtsCall.make_atom(api.enif_make_atom, env_raw, tag))
-        arr.write_at(1u64, payload)
-        let tup = ErtsCall.make_tuple_from_array(
-            api.enif_make_tuple_from_array,
-            env_raw,
-            std.ffi.Ptr.as_const(arr),
-            2u32,
-        )
-        LibcAlloc.free(arr_raw)
-        tup
+        let arr: [u64; 2] = [tag, payload]
+        ErtsCall.make_tuple_from_slice(api.enif_make_tuple_from_array, env_raw, arr, 2u32)
     }
 
     priv fn make_ok_tuple(api: ErtsApi, env_raw: u64, val: u64) -> u64
         needs { std.Unsafe, LibcAlloc, ErtsCall }
     {
-        make_tagged_tuple2(api, env_raw, c"ok", val)
+        make_tagged_tuple2(api, env_raw, api.atom_ok, val)
     }
 
-    priv fn make_error_atom_tuple(api: ErtsApi, env_raw: u64, reason: std.ffi.CStr) -> u64
+    priv fn make_error_atom_tuple(api: ErtsApi, env_raw: u64, reason: u64) -> u64
         needs { std.Unsafe, LibcAlloc, ErtsCall }
     {
-        let reason_atom = ErtsCall.make_atom(api.enif_make_atom, env_raw, reason)
-        make_tagged_tuple2(api, env_raw, c"error", reason_atom)
+        make_tagged_tuple2(api, env_raw, api.atom_error, reason)
     }
 
     priv fn decode_binary(api: ErtsApi, env_raw: u64, term: u64) -> Option<Vec<u8>>
@@ -1142,6 +1127,9 @@ defmodule Hema.Codegen do
                         enif_consume_timeslice: consume_timeslice_fp,
                         enif_thread_type: thread_type_fp,
     #{render_resource_api_assignments(res_specs)}
+    #{Enum.map_join(atoms, "\n", fn {name, field} ->
+      ~s|                    #{field}: ErtsCall.make_atom(make_atom_fp, env_raw, c"#{name}"),|
+    end)}
                     },
                 )
                 priv_slot.write(api_raw)
@@ -1749,6 +1737,42 @@ defmodule Hema.Codegen do
 
   # ---- Struct, Enum & Send Helper Codegen ----
 
+  defp codec_atoms(structs, enums, specs) do
+    keys =
+      Enum.flat_map(structs, fn s ->
+        fields = Enum.map(s.fields, fn {key, _} -> Atom.to_string(key) end)
+        if s.elixir_module, do: ["__struct__", Atom.to_string(s.elixir_module) | fields], else: fields
+      end)
+
+    tags = for e <- enums, v <- e.variants, do: v.tag
+
+    reasons =
+      for %{returns: {:result, _}, fails: fails} <- specs, kind <- fails do
+        {_, reason} = fail_pattern_and_reason(kind)
+        reason
+      end
+
+    # Reserve the names used directly by shared scalar and result helpers.
+    shared = ~w(true false ok error nil blood_trap oom no_message)
+
+    {entries, _} =
+      (shared ++ Enum.sort(keys ++ tags ++ reasons))
+      |> Enum.uniq()
+      |> Enum.map_reduce(MapSet.new(), fn name, used ->
+        slug = if name == "__struct__", do: "struct", else: String.downcase(name)
+        base = "atom_" <> String.replace(slug, ~r/[^a-z0-9_]/, "_")
+        field = unique_atom_field(base, used, 1)
+        {{name, field}, MapSet.put(used, field)}
+      end)
+
+    Enum.sort(entries)
+  end
+
+  defp unique_atom_field(base, used, index) do
+    field = if index == 1, do: base, else: "#{base}_#{index}"
+    if MapSet.member?(used, field), do: unique_atom_field(base, used, index + 1), else: field
+  end
+
   defp render_struct_codecs([], _ctx), do: ""
 
   defp render_struct_codecs(struct_specs, ctx) do
@@ -1759,10 +1783,10 @@ defmodule Hema.Codegen do
 
           """
                   let st_term: u64 = 0u64
-                  if ErtsCall.get_map_value(api.enif_get_map_value, env_raw, term, ErtsCall.make_atom(api.enif_make_atom, env_raw, c"__struct__"), mut st_term) == 0i32 {
+                  if ErtsCall.get_map_value(api.enif_get_map_value, env_raw, term, api.#{Map.fetch!(ctx.atoms, "__struct__")}, mut st_term) == 0i32 {
                       return .None
                   }
-                  if st_term != ErtsCall.make_atom(api.enif_make_atom, env_raw, c"#{mod_str}") {
+                  if st_term != api.#{Map.fetch!(ctx.atoms, mod_str)} {
                       return .None
                   }
           """
@@ -1778,7 +1802,7 @@ defmodule Hema.Codegen do
 
           """
                   let f_#{fstr}_t: u64 = 0u64
-                  if ErtsCall.get_map_value(api.enif_get_map_value, env_raw, term, ErtsCall.make_atom(api.enif_make_atom, env_raw, c"#{fstr}"), mut f_#{fstr}_t) == 0i32 {
+                  if ErtsCall.get_map_value(api.enif_get_map_value, env_raw, term, api.#{Map.fetch!(ctx.atoms, fstr)}, mut f_#{fstr}_t) == 0i32 {
                       return .None
                   }
           #{dec}
@@ -1792,37 +1816,23 @@ defmodule Hema.Codegen do
           "#{fstr}: move f_#{fstr}"
         end)
 
-      total_entries = length(s.fields) + if(s.elixir_module != nil, do: 1, else: 0)
-      cleanup_fail = "LibcAlloc.free(ks_raw); LibcAlloc.free(vs_raw); return .None"
+      field_encodes =
+        Enum.map_join(s.fields, "\n", fn {name, type} ->
+          render_encode_stmt(type, "val.#{name}", "enc_#{name}", "        ", "return .None", ctx)
+        end)
 
-      {struct_entry, start_idx} =
+      entries = for {name, _} <- s.fields, do: {Atom.to_string(name), "enc_#{name}"}
+
+      entries =
         if s.elixir_module do
-          mod_str = Atom.to_string(s.elixir_module)
-
-          code = """
-                  ks.write_at(0u64, ErtsCall.make_atom(api.enif_make_atom, env_raw, c"__struct__"))
-                  vs.write_at(0u64, ErtsCall.make_atom(api.enif_make_atom, env_raw, c"#{mod_str}"))
-          """
-
-          {String.trim_trailing(code), 1}
+          [{"__struct__", "api.#{Map.fetch!(ctx.atoms, Atom.to_string(s.elixir_module))}"} | entries]
         else
-          {"", 0}
+          entries
         end
 
-      field_encodes =
-        s.fields
-        |> Enum.with_index(start_idx)
-        |> Enum.map_join("\n", fn {{fname, ftype}, idx} ->
-          fstr = Atom.to_string(fname)
-          enc = render_encode_stmt(ftype, "val.#{fstr}", "enc_#{fstr}", "        ", cleanup_fail, ctx)
-
-          """
-          #{enc}
-                  ks.write_at(#{idx}u64, ErtsCall.make_atom(api.enif_make_atom, env_raw, c"#{fstr}"))
-                  vs.write_at(#{idx}u64, enc_#{fstr})
-          """
-          |> String.trim_trailing()
-        end)
+      total_entries = length(entries)
+      keys = Enum.map_join(entries, ", ", fn {name, _} -> "api.#{Map.fetch!(ctx.atoms, name)}" end)
+      values = Enum.map_join(entries, ", ", fn {_, value} -> value end)
 
       """
       priv fn decode_struct_#{s.name_str}(api: ErtsApi, env_raw: u64, term: u64) -> Option<#{s.blood_type}>
@@ -1837,28 +1847,18 @@ defmodule Hema.Codegen do
       priv fn encode_struct_#{s.name_str}(api: ErtsApi, env_raw: u64, val: #{s.blood_type}) -> Option<u64>
           needs { std.Unsafe, LibcAlloc, ErtsCall }
       {
-          let ks_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(#{total_entries}u64), std.ffi.CSize.from_u64(8u64))
-          let vs_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(#{total_entries}u64), std.ffi.CSize.from_u64(8u64))
-          if ks_raw == 0u64 || vs_raw == 0u64 {
-              if ks_raw != 0u64 { LibcAlloc.free(ks_raw) }
-              if vs_raw != 0u64 { LibcAlloc.free(vs_raw) }
-              return .None
-          }
-          let ks = std.ffi.MutPtr.from_raw<u64>(ks_raw)
-          let vs = std.ffi.MutPtr.from_raw<u64>(vs_raw)
-      #{struct_entry}
       #{field_encodes}
+          let ks: [u64; #{total_entries}] = [#{keys}]
+          let vs: [u64; #{total_entries}] = [#{values}]
           let out_map: u64 = 0u64
-          let ok = ErtsCall.make_map_from_arrays(
+          let ok = ErtsCall.make_map_from_slice(
               api.enif_make_map_from_arrays,
               env_raw,
-              std.ffi.Ptr.as_const(ks),
-              std.ffi.Ptr.as_const(vs),
+              ks,
+              vs,
               std.ffi.CSize.from_u64(#{total_entries}u64),
               mut out_map,
           )
-          LibcAlloc.free(ks_raw)
-          LibcAlloc.free(vs_raw)
           if ok == 0i32 { return .None }
           .Some(out_map)
       }
@@ -1875,22 +1875,9 @@ defmodule Hema.Codegen do
       payload_variants = Enum.filter(e.variants, &(&1.payloads != []))
 
       unit_decode_block =
-        if unit_variants == [] do
-          ""
-        else
-          arms =
-            Enum.map_join(unit_variants, "\n", fn v ->
-              ~s|            if tag_s == "#{v.tag}" { return .Some(#{e.blood_type}.#{v.blood_variant}) }|
-            end)
-
-          """
-                  if decode_atom(api, env_raw, term) is .Some(tag_s) {
-          #{arms}
-                      return .None
-                  }
-          """
-          |> String.trim_trailing()
-        end
+        Enum.map_join(unit_variants, "\n", fn v ->
+          ~s|        if term == api.#{Map.fetch!(ctx.atoms, v.tag)} { return .Some(#{e.blood_type}.#{v.blood_variant}) }|
+        end)
 
       payload_decode_block =
         if payload_variants == [] do
@@ -1910,7 +1897,7 @@ defmodule Hema.Codegen do
               ctor_args = Enum.map_join(1..n, ", ", &"move p_#{v.tag}_#{&1}")
 
               """
-                          if tag_s == "#{v.tag}" && t_arity == #{n + 1}i32 {
+                          if tag_term == api.#{Map.fetch!(ctx.atoms, v.tag)} && t_arity == #{n + 1}i32 {
               #{decs}
                               return .Some(#{e.blood_type}.#{v.blood_variant}(#{ctor_args}))
                           }
@@ -1923,7 +1910,7 @@ defmodule Hema.Codegen do
                   let t_arr_raw: u64 = 0u64
                   if ErtsCall.get_tuple(api.enif_get_tuple, env_raw, term, mut t_arity, mut t_arr_raw) != 0i32 && t_arity >= 2i32 && t_arr_raw != 0u64 {
                       let t_arr = std.ffi.Ptr.from_raw<u64>(t_arr_raw)
-                      let .Some(tag_s) = decode_atom(api, env_raw, t_arr.read_at(0u64)) else { return .None }
+                      let tag_term = t_arr.read_at(0u64)
           #{arms}
                   }
           """
@@ -1934,30 +1921,25 @@ defmodule Hema.Codegen do
         Enum.map_join(e.variants, "\n", fn v ->
           case v.payloads do
             [] ->
-              ~s|            .#{v.blood_variant} => .Some(ErtsCall.make_atom(api.enif_make_atom, env_raw, c"#{v.tag}"))|
+              ~s|            .#{v.blood_variant} => .Some(api.#{Map.fetch!(ctx.atoms, v.tag)})|
 
             payloads ->
               n = length(payloads)
               bind_vars = Enum.map_join(1..n, ", ", &"ev_#{&1}")
-              cleanup_fail = "LibcAlloc.free(t_arr_raw); return .None"
+              values = Enum.map_join(1..n, ", ", &"et_#{&1}")
 
               encs =
                 payloads
                 |> Enum.with_index(1)
                 |> Enum.map_join("\n", fn {pt, idx} ->
-                  enc = render_encode_stmt(pt, "ev_#{idx}", "et_#{idx}", "                ", cleanup_fail, ctx)
-                  "#{enc}\n                t_arr.write_at(#{idx}u64, et_#{idx})"
+                  render_encode_stmt(pt, "ev_#{idx}", "et_#{idx}", "                ", "return .None", ctx)
                 end)
 
               """
                           .#{v.blood_variant}(#{bind_vars}) => {
-                              let t_arr_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(#{n + 1}u64), std.ffi.CSize.from_u64(8u64))
-                              if t_arr_raw == 0u64 { return .None }
-                              let t_arr = std.ffi.MutPtr.from_raw<u64>(t_arr_raw)
-                              t_arr.write_at(0u64, ErtsCall.make_atom(api.enif_make_atom, env_raw, c"#{v.tag}"))
               #{encs}
-                              let out_t = ErtsCall.make_tuple_from_array(api.enif_make_tuple_from_array, env_raw, std.ffi.Ptr.as_const(t_arr), #{n + 1}u32)
-                              LibcAlloc.free(t_arr_raw)
+                              let t_arr: [u64; #{n + 1}] = [api.#{Map.fetch!(ctx.atoms, v.tag)}, #{values}]
+                              let out_t = ErtsCall.make_tuple_from_slice(api.enif_make_tuple_from_array, env_raw, t_arr, #{n + 1}u32)
                               .Some(out_t)
                           }
               """
@@ -2411,7 +2393,7 @@ defmodule Hema.Codegen do
 
               action =
                 if result_mode? do
-                  "return make_error_atom_tuple(api, env_raw, c\"#{reason}\")"
+                  "return make_error_atom_tuple(api, env_raw, api.#{Map.fetch!(type_ctx.atoms, reason)})"
                 else
                   "return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)"
                 end
@@ -2560,7 +2542,7 @@ defmodule Hema.Codegen do
 
     """
     #{indent}let #{var}_raw: u64 = #{term_expr}
-    #{indent}let #{var}: Option<#{inner_ty}> = if #{var}_raw == ErtsCall.make_atom(api.enif_make_atom, env_raw, c"nil") {
+    #{indent}let #{var}: Option<#{inner_ty}> = if #{var}_raw == api.atom_nil {
     #{indent}    .None
     #{indent}} else {
     #{inner_decode}
@@ -2718,7 +2700,7 @@ defmodule Hema.Codegen do
   defp render_return_encode(:ok, val_expr, _res_map, _ctx) do
     """
                 let _ = #{val_expr}
-                ErtsCall.make_atom(api.enif_make_atom, env_raw, c"ok")
+                api.atom_ok
     """
     |> String.trim_trailing()
   end
@@ -2726,7 +2708,7 @@ defmodule Hema.Codegen do
   defp render_return_encode({:result, :ok}, val_expr, _res_map, _ctx) do
     """
                 let _ = #{val_expr}
-                ErtsCall.make_atom(api.enif_make_atom, env_raw, c"ok")
+                api.atom_ok
     """
     |> String.trim_trailing()
   end
@@ -2829,7 +2811,7 @@ defmodule Hema.Codegen do
 
     """
     #{indent}let #{out_var}: u64 = match #{val_expr} {
-    #{indent}    .None => ErtsCall.make_atom(api.enif_make_atom, env_raw, c"nil")
+    #{indent}    .None => api.atom_nil
     #{indent}    .Some(#{out_var}_val) => {
     #{inner_enc}
     #{indent}        #{out_var}_enc
@@ -2854,7 +2836,7 @@ defmodule Hema.Codegen do
     #{indent}    }
     #{indent}    .Err(#{out_var}_err) => {
     #{err_enc}
-    #{indent}        make_tagged_tuple2(api, env_raw, c"error", #{out_var}_err_t)
+    #{indent}        make_tagged_tuple2(api, env_raw, api.atom_error, #{out_var}_err_t)
     #{indent}    }
     #{indent}}
     """
@@ -2863,23 +2845,19 @@ defmodule Hema.Codegen do
 
   defp render_encode_stmt({:tuple, elems}, val_expr, out_var, indent, fail_stmt, ctx) do
     n = length(elems)
-    cleanup_fail = "LibcAlloc.free(#{out_var}_arr_raw); #{fail_stmt}"
+    values = Enum.map_join(0..(n - 1), ", ", &"#{out_var}_e#{&1}")
 
     elem_encodes =
       elems
       |> Enum.with_index()
       |> Enum.map_join("\n", fn {et, i} ->
-        enc = render_encode_stmt(et, "#{val_expr}.#{i}", "#{out_var}_e#{i}", indent, cleanup_fail, ctx)
-        "#{enc}\n#{indent}#{out_var}_arr.write_at(#{i}u64, #{out_var}_e#{i})"
+        render_encode_stmt(et, "#{val_expr}.#{i}", "#{out_var}_e#{i}", indent, fail_stmt, ctx)
       end)
 
     """
-    #{indent}let #{out_var}_arr_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(#{n}u64), std.ffi.CSize.from_u64(8u64))
-    #{indent}if #{out_var}_arr_raw == 0u64 { #{fail_stmt} }
-    #{indent}let #{out_var}_arr = std.ffi.MutPtr.from_raw<u64>(#{out_var}_arr_raw)
     #{elem_encodes}
-    #{indent}let #{out_var} = ErtsCall.make_tuple_from_array(api.enif_make_tuple_from_array, env_raw, std.ffi.Ptr.as_const(#{out_var}_arr), #{n}u32)
-    #{indent}LibcAlloc.free(#{out_var}_arr_raw)
+    #{indent}let #{out_var}_arr: [u64; #{n}] = [#{values}]
+    #{indent}let #{out_var} = ErtsCall.make_tuple_from_slice(api.enif_make_tuple_from_array, env_raw, #{out_var}_arr, #{n}u32)
     """
     |> String.trim_trailing()
   end
