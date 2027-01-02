@@ -55,7 +55,17 @@ defmodule Hema.M3TypesTest do
         payload = binary_part(bytes, 1, n)
         assert Hema.TypesFixture.xor_binary(payload, 0) === payload
         assert Hema.M5Fixture.iolist_xor([[], [payload]], 0) === payload
+        assert Hema.TypesFixture.xor_slice(payload) === Hema.TypesFixture.iolist_xor_slice([[], [payload]])
       end
+
+      assert Hema.TypesFixture.xor_slice(<<>>) === 0
+      assert Hema.TypesFixture.xor_slice(<<1, 2, 4>>) === 7
+      assert Hema.TypesFixture.upcase_direct(<<>>) === <<>>
+      assert Hema.TypesFixture.upcase_direct("hello, hema 0.4!") === "HELLO, HEMA 0.4!"
+      big = String.duplicate("abCD09!", 100_000)
+      assert Hema.TypesFixture.upcase_direct(big) === String.upcase(big)
+      assert_raise ArgumentError, fn -> Hema.TypesFixture.xor_slice(:not_a_binary) end
+      assert_raise ArgumentError, fn -> Hema.TypesFixture.upcase_direct(123) end
     end
 
     test "UTF-8 strings handle multi-byte text and reject invalid UTF-8" do

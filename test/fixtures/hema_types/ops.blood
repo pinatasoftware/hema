@@ -23,6 +23,23 @@ pub fn xor_binary(data: Vec<u8>, key: i64) -> Vec<u8> {
     out
 }
 
+pub fn xor_slice(data: [u8]) -> u8 {
+    let acc: u8 = 0u8
+    for b in data {
+        acc = acc ^ b
+    }
+    acc
+}
+
+pub fn upcase_direct(src: [u8], mut dst: [u8]) {
+    let n = if src.len() <= dst.len() { src.len() } else { dst.len() }
+    let i: u64 = 0u64
+    while i < n {
+        dst[i] = std.text.ascii_upper(src[i])
+        i += 1u64
+    }
+}
+
 pub fn greet_utf8(name: str) -> str {
     "Hello, ${name}!"
 }

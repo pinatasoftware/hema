@@ -68,9 +68,12 @@ defmodule Hema.Audit.Report do
   end
 
   defp cost(type, _) when type in [:binary, :string], do: [{:bulk, "#{type} bytes copied"}]
+  defp cost(:binary_slice, _), do: [{:fixed, "zero-copy binary slice"}]
+  defp cost(:iolist_slice, _), do: [{:fixed, "zero-copy binary or flattened iolist slice"}]
   defp cost(:iolist, _), do: [{:bulk, "iolist flattening possible and bytes copied"}]
   defp cost(type, _) when type in [:atom, :existing_atom], do: [{:fixed, "atom name conversion"}]
   defp cost({:subbinary, index}, _), do: [{:fixed, "zero-copy slice of argv[#{index}]"}]
+  defp cost({:binary_out, index}, _), do: [{:fixed, "direct output binary sized from argv[#{index}]"}]
   defp cost({:new_resource, _}, _), do: [{:fixed, "resource allocation"}]
   defp cost({kind, _}, _) when kind in [:resource, :resource_mut], do: [{:lock, "resource mutex"}]
   defp cost({:list, elem}, types), do: [{:bulk, "list traversal and rebuild"} | cost(elem, types)]

@@ -474,6 +474,7 @@ defmodule Hema.Codegen do
         @indirect fn consume_timeslice(fp: u64, env: u64, percent: i32) -> i32;
         @indirect fn thread_type(fp: u64) -> i32;
         @indirect fn run_nif_inner(fp: u64, env_raw: u64, argc: i32, argv_raw: u64, api_raw: u64) -> u64;
+    #{render_inner_call_decls(specs)}
         @indirect fn run_dtor_inner(fp: u64, data_raw: u64);
     }
 
@@ -1540,6 +1541,9 @@ defmodule Hema.Codegen do
       t when t in @scalar_arg_types ->
         :ok
 
+      t when t in [:binary_slice, :iolist_slice] ->
+        :ok
+
       {:option, inner} ->
         validate_value_type!(inner, ctx)
 
@@ -1595,6 +1599,13 @@ defmodule Hema.Codegen do
       {:subbinary, arg_idx} ->
         raise ArgumentError,
               "Hema {:subbinary, #{inspect(arg_idx)}} index must be within 0..#{arity - 1}"
+
+      {:binary_out, arg_idx} when is_integer(arg_idx) and arg_idx >= 0 and arg_idx < arity ->
+        :ok
+
+      {:binary_out, arg_idx} ->
+        raise ArgumentError,
+              "Hema {:binary_out, #{inspect(arg_idx)}} index must be within 0..#{arity - 1}"
 
       {:result, {:result, _}} ->
         raise ArgumentError, "Nested {:result, {:result, ...}} is not supported"
@@ -2343,6 +2354,9 @@ defmodule Hema.Codegen do
               {stmts ++ [String.trim_trailing(code)], cargs ++ ["mut #{var}"], writebacks ++ [wb], unlocks}
             end
 
+          other when other in [:binary_slice, :iolist_slice] ->
+            {stmts, cargs ++ [var], writebacks, unlocks}
+
           other ->
             code =
               render_decode_stmt(
@@ -2357,6 +2371,15 @@ defmodule Hema.Codegen do
             {stmts ++ [code], cargs ++ [var], writebacks, unlocks}
         end
       end)
+
+    out_idx = binary_out_arg_idx(ret_type)
+
+    call_arg_exprs =
+      if out_idx != nil do
+        call_arg_exprs ++ ["mut hema_out_buf"]
+      else
+        call_arg_exprs
+      end
 
     call_arg_exprs =
       if timeslice do
@@ -2428,9 +2451,13 @@ defmodule Hema.Codegen do
     wb_block = if post_writebacks == [], do: "", else: Enum.join(post_writebacks, "\n") <> "\n"
     _ = unlock_defers
 
+    slice_args = slice_arg_entries(arg_types)
+    inner_params = render_inner_params(slice_args, out_idx != nil)
+    wrapper_spec = %{arity: arity, slice_args: slice_args, binary_out_idx: out_idx, inner_sym_fn: inner_sym_fn}
+
     """
     @c_fn("#{inner_c_sym}")
-    priv fn #{inner_c_sym}(env_raw: u64, argc: i32, argv_raw: u64, api_raw: u64) -> u64 {
+    priv fn #{inner_c_sym}(#{inner_params}) -> u64 {
         provide { std.Unsafe } {
             provide { LibcAlloc, ErtsCall } {
                 let api = std.ffi.Ptr.from_raw<u64>(api_raw)
@@ -2442,7 +2469,7 @@ defmodule Hema.Codegen do
         }
     }
 
-    #{render_api_wrappers(c_sym, inner_sym_fn)}
+    #{render_api_wrappers(c_sym, wrapper_spec)}
     """
     |> String.trim_trailing()
   end
@@ -2477,7 +2504,11 @@ defmodule Hema.Codegen do
     |> String.trim_trailing()
   end
 
-  defp render_api_wrapper(c_sym, inner_sym_fn, lookup) do
+  defp render_api_wrapper(
+         c_sym,
+         %{slice_args: [], binary_out_idx: nil, inner_sym_fn: inner_sym_fn},
+         lookup
+       ) do
     """
     @c_fn("#{c_sym}")
     priv fn #{c_sym}(
@@ -2507,6 +2538,170 @@ defmodule Hema.Codegen do
     }
     """
     |> String.trim_trailing()
+  end
+
+  defp render_api_wrapper(
+         c_sym,
+         %{arity: arity, slice_args: slice_args, binary_out_idx: out_idx, inner_sym_fn: inner_sym_fn},
+         lookup
+       ) do
+    inspect_stmts =
+      Enum.map_join(slice_args, "\n", fn {idx, kind} ->
+        {call_fn, slot} =
+          case kind do
+            :binary_slice -> {"inspect_binary", "SLOT_enif_inspect_binary"}
+            :iolist_slice -> {"inspect_iolist_as_binary", "SLOT_enif_inspect_iolist_as_binary"}
+          end
+
+        """
+                    let arg_#{idx}_bin = ErlNifBinary {
+                        size: std.ffi.CSize.from_u64(0u64),
+                        data_raw: 0u64,
+                        ref_bin: 0u64,
+                        spare0: 0u64,
+                        spare1: 0u64,
+                    }
+                    if ErtsCall.#{call_fn}(api.read_at(#{slot}), env_raw, argv_ptr.read_at(#{idx}u64), mut arg_#{idx}_bin) == 0i32 {
+                        return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                    }
+                    let arg_#{idx}_n = arg_#{idx}_bin.size.to_u64()
+                    if arg_#{idx}_n > 0u64 && arg_#{idx}_bin.data_raw == 0u64 {
+                        return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                    }
+                    let arg_#{idx}_ptr = if arg_#{idx}_n == 0u64 { 0u64 } else { arg_#{idx}_bin.data_raw }
+        """
+        |> String.trim_trailing()
+      end)
+
+    out_stmts =
+      if out_idx != nil do
+        already_inspected? = Enum.any?(slice_args, fn {idx, _} -> idx == out_idx end)
+
+        size_setup =
+          if already_inspected? do
+            "            let hema_out_size = arg_#{out_idx}_bin.size"
+          else
+            """
+                        let hema_out_src_bin = ErlNifBinary {
+                            size: std.ffi.CSize.from_u64(0u64),
+                            data_raw: 0u64,
+                            ref_bin: 0u64,
+                            spare0: 0u64,
+                            spare1: 0u64,
+                        }
+                        if ErtsCall.inspect_binary(api.read_at(SLOT_enif_inspect_binary), env_raw, argv_ptr.read_at(#{out_idx}u64), mut hema_out_src_bin) == 0i32 {
+                            return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                        }
+                        let hema_out_size = hema_out_src_bin.size
+            """
+            |> String.trim_trailing()
+          end
+
+        """
+        #{size_setup}
+                    let hema_out_term: u64 = 0u64
+                    let hema_out_raw = ErtsCall.make_new_binary(
+                        api.read_at(SLOT_enif_make_new_binary),
+                        env_raw,
+                        hema_out_size,
+                        mut hema_out_term,
+                    )
+                    if hema_out_size.to_u64() > 0u64 && hema_out_raw == 0u64 {
+                        return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                    }
+                    let hema_out_ptr = if hema_out_size.to_u64() == 0u64 { 0u64 } else { hema_out_raw }
+        """
+        |> String.trim_trailing()
+      else
+        ""
+      end
+
+    call_fn = inner_call_name(length(slice_args), out_idx != nil)
+
+    extra_args =
+      (if out_idx != nil, do: ["hema_out_term"], else: []) ++
+        Enum.flat_map(slice_args, fn {idx, _} -> ["arg_#{idx}_ptr", "arg_#{idx}_bin.size"] end) ++
+        if(out_idx != nil, do: ["hema_out_ptr", "hema_out_size"], else: [])
+
+    """
+    @c_fn("#{c_sym}")
+    priv fn #{c_sym}(
+        env: Option<std.ffi.Ptr<u8>>,
+        argc: i32,
+        argv: Option<std.ffi.Ptr<u64>>,
+    ) -> u64 {
+        provide { std.Unsafe } {
+            provide { LibcAlloc, BloodRtHooks, ErtsCall, NifSymbols } {
+                let .Some(env_ptr) = env else { return 0u64 }
+                let env_raw = env_ptr.raw()
+                let api_raw = #{lookup}(env_raw)
+                if api_raw == 0u64 { return badarg_dynamic(env_raw) }
+                let api = std.ffi.Ptr.from_raw<u64>(api_raw)
+                if argc != #{arity}i32 { return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw) }
+                let .Some(argv_ptr) = argv else { return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw) }
+                let argv_raw = argv_ptr.raw()
+    #{inspect_stmts}
+    #{out_stmts}
+                let inner_fp = NifSymbols.#{inner_sym_fn}().raw()
+                let out_term = ErtsCall.#{call_fn}(inner_fp, env_raw, argc, argv_raw, api_raw, #{Enum.join(extra_args, ", ")})
+                if BloodRtHooks.cdylib_last_trap() != 0i32 {
+                    return raise_blood_trap(api, env_raw, BloodRtHooks.last_trap_code())
+                }
+                out_term
+            }
+        }
+    }
+    """
+    |> String.trim_trailing()
+  end
+
+  defp slice_arg_entries(arg_types) do
+    arg_types
+    |> Enum.with_index()
+    |> Enum.flat_map(fn
+      {kind, idx} when kind in [:binary_slice, :iolist_slice] -> [{idx, kind}]
+      _ -> []
+    end)
+  end
+
+  defp binary_out_arg_idx({:binary_out, idx}), do: idx
+  defp binary_out_arg_idx({:result, {:binary_out, idx}}), do: idx
+  defp binary_out_arg_idx(_), do: nil
+
+  defp inner_call_name(0, false), do: "run_nif_inner"
+  defp inner_call_name(s, false), do: "run_nif_inner_s#{s}"
+  defp inner_call_name(s, true), do: "run_nif_inner_s#{s}_out"
+
+  defp render_inner_params(slice_args, has_out?) do
+    base = ["env_raw: u64", "argc: i32", "argv_raw: u64", "api_raw: u64"]
+    out_term = if has_out?, do: ["hema_out_term: u64"], else: []
+    slices = Enum.map(slice_args, fn {idx, _} -> "arg_#{idx}: [u8]" end)
+    out_buf = if has_out?, do: ["mut hema_out_buf: [u8]"], else: []
+    Enum.join(base ++ out_term ++ slices ++ out_buf, ", ")
+  end
+
+  defp render_inner_call_decls(specs) do
+    specs
+    |> Enum.filter(&(&1.kind == :typed))
+    |> Enum.map(fn s -> {length(slice_arg_entries(s.args)), binary_out_arg_idx(s.returns) != nil} end)
+    |> Enum.reject(&(&1 == {0, false}))
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.map_join("\n", fn {s_count, has_out?} ->
+      name = inner_call_name(s_count, has_out?)
+      base = ["fp: u64", "env_raw: u64", "argc: i32", "argv_raw: u64", "api_raw: u64"]
+      out_term = if has_out?, do: ["out_term: u64"], else: []
+
+      slice_params =
+        if s_count > 0 do
+          Enum.flat_map(0..(s_count - 1), fn i -> ["p#{i}: u64", "n#{i}: std.ffi.CSize"] end)
+        else
+          []
+        end
+
+      out_buf = if has_out?, do: ["out_p: u64", "out_n: std.ffi.CSize"], else: []
+      "    @indirect fn #{name}(#{Enum.join(base ++ out_term ++ slice_params ++ out_buf, ", ")}) -> u64;"
+    end)
   end
 
   defp fail_pattern_and_reason(:overflow), do: {"std.Overflow", "overflow"}
@@ -2708,6 +2903,22 @@ defmodule Hema.Codegen do
     """
                 let _ = #{val_expr}
                 api.read_at(SLOT_atom_ok)
+    """
+    |> String.trim_trailing()
+  end
+
+  defp render_return_encode({:binary_out, _arg_idx}, val_expr, _res_map, _ctx) do
+    """
+                let _ = #{val_expr}
+                hema_out_term
+    """
+    |> String.trim_trailing()
+  end
+
+  defp render_return_encode({:result, {:binary_out, _arg_idx}}, val_expr, _res_map, _ctx) do
+    """
+                let _ = #{val_expr}
+                make_ok_tuple(api, env_raw, hema_out_term)
     """
     |> String.trim_trailing()
   end
@@ -2943,11 +3154,32 @@ defmodule Hema.Codegen do
       %{kind: k, c_sym: c_sym} when k in [:identity, :thread_type] ->
         ["        let _ = #{c_sym}(.None, 0i32, .None)"]
 
-      %{kind: :typed, c_sym: c_sym, inner_c_sym: inner_c_sym} ->
-        [
-          "        let _ = #{c_sym}(.None, 0i32, .None)",
-          "        let _ = #{inner_c_sym}(0u64, 0i32, 0u64, 0u64)"
-        ]
+      %{kind: :typed, c_sym: c_sym, inner_c_sym: inner_c_sym, args: args, returns: ret} ->
+        s_count = length(slice_arg_entries(args))
+        has_out? = binary_out_arg_idx(ret) != nil
+
+        if s_count == 0 and not has_out? do
+          [
+            "        let _ = #{c_sym}(.None, 0i32, .None)",
+            "        let _ = #{inner_c_sym}(0u64, 0i32, 0u64, 0u64)"
+          ]
+        else
+          out_term = if has_out?, do: ["0u64"], else: []
+          in_args = List.duplicate("_hema_anchor_ro", s_count)
+          out_args = if has_out?, do: ["mut _hema_anchor_rw"], else: []
+
+          setup =
+            (if s_count > 0, do: ["        let _hema_anchor_ro: [u8; 1] = [0u8]"], else: []) ++
+              if has_out?, do: ["        let _hema_anchor_rw: [u8; 1] = [0u8]"], else: []
+
+          [
+            "        let _ = #{c_sym}(.None, 0i32, .None)",
+            "        {",
+            Enum.join(setup, "\n"),
+            "        let _ = #{inner_c_sym}(#{Enum.join(["0u64", "0i32", "0u64", "0u64"] ++ out_term ++ in_args ++ out_args, ", ")})",
+            "        }"
+          ]
+        end
     end)
     |> Enum.join("\n")
   end
