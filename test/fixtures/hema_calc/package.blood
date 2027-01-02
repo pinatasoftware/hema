@@ -15,6 +15,7 @@ Package {
             "mmap",
             "munmap",
             "getpagesize",
+            "memcpy",
             "strlen",
             "blood_last_trap_code",
             "blood_last_trap_msg",

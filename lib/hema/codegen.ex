@@ -39,6 +39,7 @@ defmodule Hema.Codegen do
       "free",
       "getpagesize",
       "hema_gen_*",
+      "memcpy",
       "mmap",
       "munmap",
       "nif_init",
@@ -400,6 +401,9 @@ defmodule Hema.Codegen do
         fn munmap(addr: u64, len: std.ffi.CSize) -> i32 = "munmap";
         fn getpagesize() -> u32 = "getpagesize";
         fn dlsym(handle: u64, symbol: std.ffi.CStr) -> u64 = "dlsym";
+        fn memcpy(@ptr mut dst: [u8], src: u64, n: std.ffi.CSize) -> u64 = "memcpy";
+        fn memcpy_to(dst: u64, @ptr src: [u8], n: std.ffi.CSize) -> u64 = "memcpy";
+        fn memcpy_raw(dst: u64, src: u64, n: std.ffi.CSize) -> u64 = "memcpy";
         fn strlen(s: std.ffi.Ptr<u8>) -> std.ffi.CSize = "strlen";
     }
 
@@ -562,11 +566,8 @@ defmodule Hema.Codegen do
                     mut bin_term,
                 )
                 if dst_raw != 0u64 {
-                    let dst = std.ffi.MutPtr.from_raw<u8>(dst_raw)
-                    let i: u64 = 0u64
-                    while i < msg_len {
-                        dst.write_at(i, msg_ptr.read_at(i))
-                        i = i + 1u64
+                    if msg_len > 0u64 {
+                        LibcAlloc.memcpy_raw(dst_raw, msg_ptr.raw(), std.ffi.CSize.from_u64(msg_len))
                     }
                     bin_term
                 } else {
@@ -856,7 +857,7 @@ defmodule Hema.Codegen do
     }
 
     priv fn decode_binary(api: ErtsApi, env_raw: u64, term: u64) -> Option<Vec<u8>>
-        needs { std.Unsafe, ErtsCall }
+        needs { std.Unsafe, ErtsCall, LibcAlloc }
     {
         let bin = ErlNifBinary {
             size: std.ffi.CSize.from_u64(0u64),
@@ -869,21 +870,26 @@ defmodule Hema.Codegen do
             return .None
         }
         let n = bin.size.to_u64()
-        let out: Vec<u8> = Vec.with_capacity(n)
-        if n > 0u64 {
-            if bin.data_raw == 0u64 { return .None }
-            let data_ptr = std.ffi.Ptr.from_raw<u8>(bin.data_raw)
-            let i: u64 = 0u64
-            while i < n {
-                out.push(data_ptr.read_at(i))
-                i = i + 1u64
+        if n > 0u64 && bin.data_raw == 0u64 { return .None }
+        if n <= 32u64 {
+            let out: Vec<u8> = Vec.with_capacity(n)
+            if n > 0u64 {
+                let data_ptr = std.ffi.Ptr.from_raw<u8>(bin.data_raw)
+                let i: u64 = 0u64
+                while i < n {
+                    out.push(data_ptr.read_at(i))
+                    i = i + 1u64
+                }
             }
+            return .Some(move out)
         }
+        let out: Vec<u8> = Vec.filled<u8>(n, 0u8)
+        LibcAlloc.memcpy(mut std.Vec.slice_mut(mut out, 0u64, n), bin.data_raw, std.ffi.CSize.from_u64(n))
         .Some(move out)
     }
 
     priv fn encode_binary(api: ErtsApi, env_raw: u64, data: Vec<u8>) -> Option<u64>
-        needs { std.Unsafe, ErtsCall }
+        needs { std.Unsafe, ErtsCall, LibcAlloc }
     {
         let n = data.len()
         let bin_term: u64 = 0u64
@@ -895,18 +901,13 @@ defmodule Hema.Codegen do
         )
         if n > 0u64 {
             if dst_raw == 0u64 { return .None }
-            let dst = std.ffi.MutPtr.from_raw<u8>(dst_raw)
-            let i: u64 = 0u64
-            while i < n {
-                dst.write_at(i, data[i])
-                i = i + 1u64
-            }
+            LibcAlloc.memcpy_to(dst_raw, data, std.ffi.CSize.from_u64(n))
         }
         .Some(bin_term)
     }
 
     priv fn decode_iolist(api: ErtsApi, env_raw: u64, term: u64) -> Option<Vec<u8>>
-        needs { std.Unsafe, ErtsCall }
+        needs { std.Unsafe, ErtsCall, LibcAlloc }
     {
         let bin = ErlNifBinary {
             size: std.ffi.CSize.from_u64(0u64),
@@ -919,21 +920,26 @@ defmodule Hema.Codegen do
             return .None
         }
         let n = bin.size.to_u64()
-        let out: Vec<u8> = Vec.with_capacity(n)
-        if n > 0u64 {
-            if bin.data_raw == 0u64 { return .None }
-            let data_ptr = std.ffi.Ptr.from_raw<u8>(bin.data_raw)
-            let i: u64 = 0u64
-            while i < n {
-                out.push(data_ptr.read_at(i))
-                i = i + 1u64
+        if n > 0u64 && bin.data_raw == 0u64 { return .None }
+        if n <= 32u64 {
+            let out: Vec<u8> = Vec.with_capacity(n)
+            if n > 0u64 {
+                let data_ptr = std.ffi.Ptr.from_raw<u8>(bin.data_raw)
+                let i: u64 = 0u64
+                while i < n {
+                    out.push(data_ptr.read_at(i))
+                    i = i + 1u64
+                }
             }
+            return .Some(move out)
         }
+        let out: Vec<u8> = Vec.filled<u8>(n, 0u8)
+        LibcAlloc.memcpy(mut std.Vec.slice_mut(mut out, 0u64, n), bin.data_raw, std.ffi.CSize.from_u64(n))
         .Some(move out)
     }
 
     priv fn decode_string(api: ErtsApi, env_raw: u64, term: u64) -> Option<str>
-        needs { std.Unsafe, ErtsCall }
+        needs { std.Unsafe, ErtsCall, LibcAlloc }
     {
         let .Some(bytes) = decode_binary(api, env_raw, term) else { return .None }
         try {
@@ -944,7 +950,7 @@ defmodule Hema.Codegen do
     }
 
     priv fn encode_string(api: ErtsApi, env_raw: u64, s: str) -> Option<u64>
-        needs { std.Unsafe, ErtsCall }
+        needs { std.Unsafe, ErtsCall, LibcAlloc }
     {
         let n = s.len()
         let bin_term: u64 = 0u64
@@ -956,12 +962,7 @@ defmodule Hema.Codegen do
         )
         if n > 0u64 {
             if dst_raw == 0u64 { return .None }
-            let dst = std.ffi.MutPtr.from_raw<u8>(dst_raw)
-            let i: u64 = 0u64
-            while i < n {
-                dst.write_at(i, s.byte(i))
-                i = i + 1u64
-            }
+            LibcAlloc.memcpy_to(dst_raw, s, std.ffi.CSize.from_u64(n))
         }
         .Some(bin_term)
     }

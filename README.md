@@ -97,6 +97,7 @@ Package {
             "free",
             "getpagesize",
             "hema_gen_*",
+            "memcpy",
             "mmap",
             "munmap",
             "nif_init",
