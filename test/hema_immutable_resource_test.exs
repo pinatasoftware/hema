@@ -58,4 +58,19 @@ defmodule Hema.ImmutableResourceTest do
       )
     end
   end
+
+  test "immutable Copy resource supports concurrent lock-free reads and rejects wrong refs" do
+    ref = Hema.TypesFixture.imm_counter_new(1234, 0)
+    assert Hema.TypesFixture.imm_counter_get(ref) == 1234
+
+    tasks =
+      for _ <- 1..16 do
+        Task.async(fn ->
+          for _ <- 1..1_000, do: assert(Hema.TypesFixture.imm_counter_get(ref) == 1234)
+        end)
+      end
+
+    Enum.each(tasks, &Task.await(&1, 10_000))
+    assert_raise ArgumentError, fn -> Hema.TypesFixture.imm_counter_get(:not_a_ref) end
+  end
 end

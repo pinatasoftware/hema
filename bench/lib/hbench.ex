@@ -26,15 +26,20 @@ defmodule HBench do
       {:counter, blood_type: "hbench.work.Counter", dtor: "hbench.work.counter_dtor"}
     ],
     nifs: [
-      {:add, 2, blood: "hbench.work.add", args: [:i64, :i64], returns: :i64},
+      {:add, 2,
+       blood: "hbench.work.add", args: [:i64, :i64], returns: :i64, fails: :overflow, trap_free: true},
       {:sum, 1, blood: "hbench.work.sum", args: [{:list, :f64}], returns: :f64},
-      {:xor, 1, blood: "hbench.work.xor", args: [:binary_slice], returns: :u8},
+      {:xor, 1, blood: "hbench.work.xor", args: [:binary_slice], returns: :u8, trap_free: true},
       {:scale, 2,
        blood: "hbench.work.scale",
        args: [{:list, {:struct, :point}}, :f64],
        returns: {:list, {:struct, :point}}},
       {:words, 1, blood: "hbench.work.words", args: [:string], returns: {:list, :string}},
-      {:upcase, 1, blood: "hbench.work.upcase", args: [:binary_slice], returns: {:binary_out, 0}},
+      {:upcase, 1,
+       blood: "hbench.work.upcase",
+       args: [:binary_slice],
+       returns: {:binary_out, 0},
+       trap_free: true},
       {:join, 1, blood: "hbench.work.join", args: [{:list, :string}], returns: :binary},
       {:frequencies, 1,
        blood: "hbench.work.frequencies", args: [{:list, :string}], returns: {:map, :string, :u64}},
@@ -42,10 +47,17 @@ defmodule HBench do
       {:table_new, 1,
        blood: "hbench.work.table_new", args: [{:list, :string}], returns: {:new_resource, :table}},
       {:table_lookup, 2,
-       blood: "hbench.work.table_lookup", args: [{:resource, :table}, :binary_slice], returns: :u64},
+       blood: "hbench.work.table_lookup",
+       args: [{:resource, :table}, :binary_slice],
+       returns: :u64,
+       trap_free: true},
       {:counter_new, 1,
        blood: "hbench.work.counter_new", args: [:i64], returns: {:new_resource, :counter}},
       {:counter_bump, 2,
-       blood: "hbench.work.counter_bump", args: [{:resource_mut, :counter}, :i64], returns: :i64}
+       blood: "hbench.work.counter_bump",
+       args: [{:resource_mut, :counter}, :i64],
+       returns: :i64,
+       fails: :overflow,
+       trap_free: true}
     ]
 end

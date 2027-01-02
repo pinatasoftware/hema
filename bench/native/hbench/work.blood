@@ -6,8 +6,8 @@ pub struct Point {
     pub y: f64
 }
 
-pub fn add(a: i64, b: i64) -> i64 {
-    a + b
+pub fn add(a: i64, b: i64) -> i64 fails { std.Overflow } {
+    std.i64.checked_add(a, b)?
 }
 
 pub fn sum(xs: Vec<f64>) -> f64 {
@@ -117,8 +117,8 @@ pub fn counter_new(initial: i64) -> Counter {
     Counter { value: initial }
 }
 
-pub fn counter_bump(mut c: Counter, by: i64) -> i64 {
-    c.value = c.value + by
+pub fn counter_bump(mut c: Counter, by: i64) -> i64 fails { std.Overflow } {
+    c.value = std.i64.checked_add(c.value, by)?
     c.value
 }
 
