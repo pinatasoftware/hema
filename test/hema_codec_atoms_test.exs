@@ -49,13 +49,14 @@ defmodule Hema.CodecAtomsTest do
 
     for field <- fields do
       assert source =~ "#{field}: u64"
-      assert source =~ "api.#{field}"
+      assert source =~ "priv const SLOT_#{field}: u64 ="
+      assert source =~ "api.read_at(SLOT_#{field})"
     end
 
-    refute source =~ "ErtsCall.make_atom(api.enif_make_atom"
-    assert source =~ "term == api.atom_true"
-    assert source =~ "term == api.atom_x"
-    assert source =~ "make_error_atom_tuple(api, env_raw, api.atom_overflow)"
+    refute source =~ "ErtsCall.make_atom(api.read_at(SLOT_enif_make_atom)"
+    assert source =~ "term == api.read_at(SLOT_atom_true)"
+    assert source =~ "term == api.read_at(SLOT_atom_x)"
+    assert source =~ "make_error_atom_tuple(api, env_raw, api.read_at(SLOT_atom_overflow))"
   end
 
   test "struct encoders use fixed key and value arrays" do
@@ -64,8 +65,11 @@ defmodule Hema.CodecAtomsTest do
     [encoder | _] = String.split(encoder, "\n}")
     refute encoder =~ "LibcAlloc.calloc"
     refute encoder =~ "LibcAlloc.free"
-    assert encoder =~ "let ks: [u64; 3] = [api.atom_struct, api.atom_x, api.atom_y]"
-    assert encoder =~ "let vs: [u64; 3] = [api.atom_elixir_demo_point, enc_x, enc_y]"
+    assert encoder =~
+             "let ks: [u64; 3] = [api.read_at(SLOT_atom_struct), api.read_at(SLOT_atom_x), api.read_at(SLOT_atom_y)]"
+
+    assert encoder =~
+             "let vs: [u64; 3] = [api.read_at(SLOT_atom_elixir_demo_point), enc_x, enc_y]"
     assert source =~ "@ptr ks: [u64], @ptr vs: [u64]"
   end
 
@@ -87,7 +91,7 @@ defmodule Hema.CodecAtomsTest do
   test "result, enum payload and ordinary tuple encoders use fixed arrays" do
     source = generate()
     assert source =~ "let arr: [u64; 2] = [tag, payload]"
-    assert source =~ "let t_arr: [u64; 2] = [api.atom_score, et_1]"
+    assert source =~ "let t_arr: [u64; 2] = [api.read_at(SLOT_atom_score), et_1]"
     assert source =~ "@ptr arr: [u64]"
 
     tuple =

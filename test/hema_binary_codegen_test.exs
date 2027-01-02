@@ -64,7 +64,6 @@ defmodule Hema.BinaryCodegenTest do
 
     assert trap =~ "LibcAlloc.memcpy_raw(dst_raw, msg_ptr.raw(), std.ffi.CSize.from_u64(msg_len))"
     refute trap =~ "msg_ptr.read_at("
-    assert trap =~ "api.atom_oom" or
-             trap =~ ~s|ErtsCall.make_atom(api.enif_make_atom, env_raw, c"oom")|
+    assert trap =~ "api.read_at(SLOT_atom_oom)"
   end
 end

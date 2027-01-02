@@ -18,6 +18,56 @@ defmodule Hema.Codegen do
     dirty_io: "2u32"
   }
 
+  @erts_api_fields [
+    "enif_get_long",
+    "enif_make_long",
+    "enif_get_ulong",
+    "enif_make_ulong",
+    "enif_make_int",
+    "enif_get_double",
+    "enif_make_double",
+    "enif_make_badarg",
+    "enif_raise_exception",
+    "enif_make_atom",
+    "enif_get_atom_length",
+    "enif_get_atom",
+    "enif_make_new_atom_len",
+    "enif_make_existing_atom_len",
+    "enif_inspect_binary",
+    "enif_inspect_iolist_as_binary",
+    "enif_make_new_binary",
+    "enif_make_sub_binary",
+    "enif_get_tuple",
+    "enif_make_tuple_from_array",
+    "enif_get_list_length",
+    "enif_get_list_cell",
+    "enif_make_list_from_array",
+    "enif_is_map",
+    "enif_get_map_size",
+    "enif_get_map_value",
+    "enif_make_new_map",
+    "enif_make_map_from_arrays",
+    "enif_map_iterator_create",
+    "enif_map_iterator_destroy",
+    "enif_map_iterator_get_pair",
+    "enif_map_iterator_next",
+    "enif_get_local_pid",
+    "enif_alloc_env",
+    "enif_free_env",
+    "enif_send",
+    "enif_init_resource_type",
+    "enif_alloc_resource",
+    "enif_release_resource",
+    "enif_make_resource",
+    "enif_get_resource",
+    "enif_mutex_create",
+    "enif_mutex_destroy",
+    "enif_mutex_lock",
+    "enif_mutex_unlock",
+    "enif_consume_timeslice",
+    "enif_thread_type"
+  ]
+
   @doc """
   Filename written inside the Blood package directory when `nifs:` is configured.
   """
@@ -227,6 +277,7 @@ defmodule Hema.Codegen do
     raw_specs = normalize_nifs!(nifs, resources, structs, enums)
 
     atoms = codec_atoms(struct_specs, enum_specs, raw_specs)
+    all_api_fields = @erts_api_fields ++ Enum.map(res_specs, & &1.api_field) ++ Enum.map(atoms, &elem(&1, 1))
 
     type_ctx = %{
       atoms: Map.new(atoms),
@@ -345,56 +396,10 @@ defmodule Hema.Codegen do
     @derive(Copy)
     @repr(C)
     priv struct ErtsApi {
-        enif_get_long: u64
-        enif_make_long: u64
-        enif_get_ulong: u64
-        enif_make_ulong: u64
-        enif_make_int: u64
-        enif_get_double: u64
-        enif_make_double: u64
-        enif_make_badarg: u64
-        enif_raise_exception: u64
-        enif_make_atom: u64
-        enif_get_atom_length: u64
-        enif_get_atom: u64
-        enif_make_new_atom_len: u64
-        enif_make_existing_atom_len: u64
-        enif_inspect_binary: u64
-        enif_inspect_iolist_as_binary: u64
-        enif_make_new_binary: u64
-        enif_make_sub_binary: u64
-        enif_get_tuple: u64
-        enif_make_tuple_from_array: u64
-        enif_get_list_length: u64
-        enif_get_list_cell: u64
-        enif_make_list_from_array: u64
-        enif_is_map: u64
-        enif_get_map_size: u64
-        enif_get_map_value: u64
-        enif_make_new_map: u64
-        enif_make_map_from_arrays: u64
-        enif_map_iterator_create: u64
-        enif_map_iterator_destroy: u64
-        enif_map_iterator_get_pair: u64
-        enif_map_iterator_next: u64
-        enif_get_local_pid: u64
-        enif_alloc_env: u64
-        enif_free_env: u64
-        enif_send: u64
-        enif_init_resource_type: u64
-        enif_alloc_resource: u64
-        enif_release_resource: u64
-        enif_make_resource: u64
-        enif_get_resource: u64
-        enif_mutex_create: u64
-        enif_mutex_destroy: u64
-        enif_mutex_lock: u64
-        enif_mutex_unlock: u64
-        enif_consume_timeslice: u64
-        enif_thread_type: u64
-    #{render_resource_api_fields(res_specs)}
-    #{Enum.map_join(atoms, "\n", fn {_, field} -> "    #{field}: u64" end)}
+    #{Enum.map_join(all_api_fields, "\n", &"    #{&1}: u64")}
     }
+
+    #{all_api_fields |> Enum.with_index() |> Enum.map_join("\n", fn {field, idx} -> "priv const SLOT_#{field}: u64 = #{idx}u64" end)}
 
     #{render_resource_boxes(res_specs)}
 
@@ -556,17 +561,17 @@ defmodule Hema.Codegen do
         ErtsCall.priv_data(priv_data_fp, env_raw)
     }
 
-    priv fn raise_blood_trap(api: ErtsApi, env_raw: u64, code: i32) -> u64
+    priv fn raise_blood_trap(api: std.ffi.Ptr<u64>, env_raw: u64, code: i32) -> u64
         needs { std.Unsafe, LibcAlloc, BloodRtHooks, ErtsCall }
     {
-        let tag_term = api.atom_blood_trap
-        let code_term = ErtsCall.make_int(api.enif_make_int, env_raw, code)
+        let tag_term = api.read_at(SLOT_atom_blood_trap)
+        let code_term = ErtsCall.make_int(api.read_at(SLOT_enif_make_int), env_raw, code)
         let msg_term: u64 = match BloodRtHooks.last_trap_msg() {
             .Some(msg_ptr) => {
                 let msg_len = LibcAlloc.strlen(msg_ptr).to_u64()
                 let bin_term: u64 = 0u64
                 let dst_raw = ErtsCall.make_new_binary(
-                    api.enif_make_new_binary,
+                    api.read_at(SLOT_enif_make_new_binary),
                     env_raw,
                     std.ffi.CSize.from_u64(msg_len),
                     mut bin_term,
@@ -577,130 +582,130 @@ defmodule Hema.Codegen do
                     }
                     bin_term
                 } else {
-                    api.atom_oom
+                    api.read_at(SLOT_atom_oom)
                 }
             }
-            .None => api.atom_no_message
+            .None => api.read_at(SLOT_atom_no_message)
         }
 
         let arr: [u64; 3] = [tag_term, code_term, msg_term]
         let tuple_term = ErtsCall.make_tuple_from_slice(
-            api.enif_make_tuple_from_array,
+            api.read_at(SLOT_enif_make_tuple_from_array),
             env_raw,
             arr,
             3u32,
         )
-        ErtsCall.raise_exception(api.enif_raise_exception, env_raw, tuple_term)
+        ErtsCall.raise_exception(api.read_at(SLOT_enif_raise_exception), env_raw, tuple_term)
     }
 
     // ---- Core ERTS Term Codecs (Pure Blood) ----
 
-    priv fn decode_i64(api: ErtsApi, env_raw: u64, term: u64) -> Option<i64> needs { ErtsCall } {
+    priv fn decode_i64(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<i64> needs { std.Unsafe, ErtsCall } {
         let out = std.ffi.CLong.from_i64(0i64)
-        if ErtsCall.get_long(api.enif_get_long, env_raw, term, mut out) == 0i32 { return .None }
+        if ErtsCall.get_long(api.read_at(SLOT_enif_get_long), env_raw, term, mut out) == 0i32 { return .None }
         .Some(out.to_i64())
     }
 
-    priv fn encode_i64(api: ErtsApi, env_raw: u64, v: i64) -> Option<u64> needs { ErtsCall } {
-        .Some(ErtsCall.make_long(api.enif_make_long, env_raw, std.ffi.CLong.from_i64(v)))
+    priv fn encode_i64(api: std.ffi.Ptr<u64>, env_raw: u64, v: i64) -> Option<u64> needs { std.Unsafe, ErtsCall } {
+        .Some(ErtsCall.make_long(api.read_at(SLOT_enif_make_long), env_raw, std.ffi.CLong.from_i64(v)))
     }
 
-    priv fn decode_i32(api: ErtsApi, env_raw: u64, term: u64) -> Option<i32> needs { ErtsCall } {
+    priv fn decode_i32(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<i32> needs { std.Unsafe, ErtsCall } {
         let .Some(v) = decode_i64(api, env_raw, term) else { return .None }
         if v < -2147483648i64 || v > 2147483647i64 { return .None }
         .Some(v.to_i32())
     }
 
-    priv fn encode_i32(api: ErtsApi, env_raw: u64, v: i32) -> Option<u64> needs { ErtsCall } {
+    priv fn encode_i32(api: std.ffi.Ptr<u64>, env_raw: u64, v: i32) -> Option<u64> needs { std.Unsafe, ErtsCall } {
         encode_i64(api, env_raw, v.to_i64())
     }
 
-    priv fn decode_i16(api: ErtsApi, env_raw: u64, term: u64) -> Option<i16> needs { ErtsCall } {
+    priv fn decode_i16(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<i16> needs { std.Unsafe, ErtsCall } {
         let .Some(v) = decode_i64(api, env_raw, term) else { return .None }
         if v < -32768i64 || v > 32767i64 { return .None }
         .Some(v.to_i16())
     }
 
-    priv fn encode_i16(api: ErtsApi, env_raw: u64, v: i16) -> Option<u64> needs { ErtsCall } {
+    priv fn encode_i16(api: std.ffi.Ptr<u64>, env_raw: u64, v: i16) -> Option<u64> needs { std.Unsafe, ErtsCall } {
         encode_i64(api, env_raw, v.to_i64())
     }
 
-    priv fn decode_i8(api: ErtsApi, env_raw: u64, term: u64) -> Option<i8> needs { ErtsCall } {
+    priv fn decode_i8(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<i8> needs { std.Unsafe, ErtsCall } {
         let .Some(v) = decode_i64(api, env_raw, term) else { return .None }
         if v < -128i64 || v > 127i64 { return .None }
         .Some(v.to_i8())
     }
 
-    priv fn encode_i8(api: ErtsApi, env_raw: u64, v: i8) -> Option<u64> needs { ErtsCall } {
+    priv fn encode_i8(api: std.ffi.Ptr<u64>, env_raw: u64, v: i8) -> Option<u64> needs { std.Unsafe, ErtsCall } {
         encode_i64(api, env_raw, v.to_i64())
     }
 
-    priv fn decode_u64(api: ErtsApi, env_raw: u64, term: u64) -> Option<u64> needs { ErtsCall } {
+    priv fn decode_u64(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<u64> needs { std.Unsafe, ErtsCall } {
         let out = std.ffi.CULong.from_u64(0u64)
-        if ErtsCall.get_ulong(api.enif_get_ulong, env_raw, term, mut out) == 0i32 { return .None }
+        if ErtsCall.get_ulong(api.read_at(SLOT_enif_get_ulong), env_raw, term, mut out) == 0i32 { return .None }
         .Some(out.to_u64())
     }
 
-    priv fn encode_u64(api: ErtsApi, env_raw: u64, v: u64) -> Option<u64> needs { ErtsCall } {
-        .Some(ErtsCall.make_ulong(api.enif_make_ulong, env_raw, std.ffi.CULong.from_u64(v)))
+    priv fn encode_u64(api: std.ffi.Ptr<u64>, env_raw: u64, v: u64) -> Option<u64> needs { std.Unsafe, ErtsCall } {
+        .Some(ErtsCall.make_ulong(api.read_at(SLOT_enif_make_ulong), env_raw, std.ffi.CULong.from_u64(v)))
     }
 
-    priv fn decode_u32(api: ErtsApi, env_raw: u64, term: u64) -> Option<u32> needs { ErtsCall } {
+    priv fn decode_u32(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<u32> needs { std.Unsafe, ErtsCall } {
         let .Some(v) = decode_u64(api, env_raw, term) else { return .None }
         if v > 4294967295u64 { return .None }
         .Some(v.to_u32())
     }
 
-    priv fn encode_u32(api: ErtsApi, env_raw: u64, v: u32) -> Option<u64> needs { ErtsCall } {
+    priv fn encode_u32(api: std.ffi.Ptr<u64>, env_raw: u64, v: u32) -> Option<u64> needs { std.Unsafe, ErtsCall } {
         encode_u64(api, env_raw, v.to_u64())
     }
 
-    priv fn decode_u16(api: ErtsApi, env_raw: u64, term: u64) -> Option<u16> needs { ErtsCall } {
+    priv fn decode_u16(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<u16> needs { std.Unsafe, ErtsCall } {
         let .Some(v) = decode_u64(api, env_raw, term) else { return .None }
         if v > 65535u64 { return .None }
         .Some(v.to_u16())
     }
 
-    priv fn encode_u16(api: ErtsApi, env_raw: u64, v: u16) -> Option<u64> needs { ErtsCall } {
+    priv fn encode_u16(api: std.ffi.Ptr<u64>, env_raw: u64, v: u16) -> Option<u64> needs { std.Unsafe, ErtsCall } {
         encode_u64(api, env_raw, v.to_u64())
     }
 
-    priv fn decode_u8(api: ErtsApi, env_raw: u64, term: u64) -> Option<u8> needs { ErtsCall } {
+    priv fn decode_u8(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<u8> needs { std.Unsafe, ErtsCall } {
         let .Some(v) = decode_u64(api, env_raw, term) else { return .None }
         if v > 255u64 { return .None }
         .Some(v.to_u8())
     }
 
-    priv fn encode_u8(api: ErtsApi, env_raw: u64, v: u8) -> Option<u64> needs { ErtsCall } {
+    priv fn encode_u8(api: std.ffi.Ptr<u64>, env_raw: u64, v: u8) -> Option<u64> needs { std.Unsafe, ErtsCall } {
         encode_u64(api, env_raw, v.to_u64())
     }
 
-    priv fn decode_pid(api: ErtsApi, env_raw: u64, term: u64) -> Option<u64> needs { ErtsCall } {
+    priv fn decode_pid(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<u64> needs { std.Unsafe, ErtsCall } {
         let pid = ErlNifPid { pid: 0u64 }
-        if ErtsCall.get_local_pid(api.enif_get_local_pid, env_raw, term, mut pid) == 0i32 { return .None }
+        if ErtsCall.get_local_pid(api.read_at(SLOT_enif_get_local_pid), env_raw, term, mut pid) == 0i32 { return .None }
         .Some(pid.pid)
     }
 
-    priv fn encode_pid(_api: ErtsApi, _env_raw: u64, pid: u64) -> Option<u64> {
+    priv fn encode_pid(_api: std.ffi.Ptr<u64>, _env_raw: u64, pid: u64) -> Option<u64> {
         .Some(pid)
     }
 
-    priv fn decode_f64(api: ErtsApi, env_raw: u64, term: u64) -> Option<f64> needs { ErtsCall } {
+    priv fn decode_f64(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<f64> needs { std.Unsafe, ErtsCall } {
         let out: f64 = 0.0f64
-        if ErtsCall.get_double(api.enif_get_double, env_raw, term, mut out) == 0i32 { return .None }
+        if ErtsCall.get_double(api.read_at(SLOT_enif_get_double), env_raw, term, mut out) == 0i32 { return .None }
         .Some(out)
     }
 
-    priv fn encode_f64(api: ErtsApi, env_raw: u64, v: f64) -> Option<u64> needs { ErtsCall } {
+    priv fn encode_f64(api: std.ffi.Ptr<u64>, env_raw: u64, v: f64) -> Option<u64> needs { std.Unsafe, ErtsCall } {
         if !std.f64.is_finite(v) { return .None }
-        .Some(ErtsCall.make_double(api.enif_make_double, env_raw, v))
+        .Some(ErtsCall.make_double(api.read_at(SLOT_enif_make_double), env_raw, v))
     }
 
-    priv fn decode_atom(api: ErtsApi, env_raw: u64, term: u64) -> Option<str>
+    priv fn decode_atom(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<str>
         needs { std.Unsafe, LibcAlloc, ErtsCall }
     {
         let atom_len: u32 = 0u32
-        if ErtsCall.get_atom_length(api.enif_get_atom_length, env_raw, term, mut atom_len, ERL_NIF_UTF8) == 0i32 {
+        if ErtsCall.get_atom_length(api.read_at(SLOT_enif_get_atom_length), env_raw, term, mut atom_len, ERL_NIF_UTF8) == 0i32 {
             return .None
         }
         let n = atom_len.to_u64()
@@ -708,7 +713,7 @@ defmodule Hema.Codegen do
         let buf_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(1u64), std.ffi.CSize.from_u64(buf_size))
         if buf_raw == 0u64 { return .None }
         let buf_mut = std.ffi.MutPtr.from_raw<u8>(buf_raw)
-        let rc = ErtsCall.get_atom(api.enif_get_atom, env_raw, term, buf_mut, buf_size.to_u32(), ERL_NIF_UTF8)
+        let rc = ErtsCall.get_atom(api.read_at(SLOT_enif_get_atom), env_raw, term, buf_mut, buf_size.to_u32(), ERL_NIF_UTF8)
         if rc == 0i32 {
             LibcAlloc.free(buf_raw)
             return .None
@@ -728,14 +733,14 @@ defmodule Hema.Codegen do
         }
     }
 
-    priv fn encode_atom(api: ErtsApi, env_raw: u64, s: str) -> Option<u64>
+    priv fn encode_atom(api: std.ffi.Ptr<u64>, env_raw: u64, s: str) -> Option<u64>
         needs { std.Unsafe, LibcAlloc, ErtsCall }
     {
         let n = s.len()
         let out_term: u64 = 0u64
         if n == 0u64 {
             if ErtsCall.make_new_atom_len(
-                api.enif_make_new_atom_len,
+                api.read_at(SLOT_enif_make_new_atom_len),
                 env_raw,
                 cstr_ptr(c""),
                 std.ffi.CSize.from_u64(0u64),
@@ -755,7 +760,7 @@ defmodule Hema.Codegen do
             i = i + 1u64
         }
         let ok = ErtsCall.make_new_atom_len(
-            api.enif_make_new_atom_len,
+            api.read_at(SLOT_enif_make_new_atom_len),
             env_raw,
             std.ffi.Ptr.as_const(buf_mut),
             std.ffi.CSize.from_u64(n),
@@ -767,14 +772,14 @@ defmodule Hema.Codegen do
         .Some(out_term)
     }
 
-    priv fn encode_existing_atom(api: ErtsApi, env_raw: u64, s: str) -> Option<u64>
+    priv fn encode_existing_atom(api: std.ffi.Ptr<u64>, env_raw: u64, s: str) -> Option<u64>
         needs { std.Unsafe, LibcAlloc, ErtsCall }
     {
         let n = s.len()
         let out_term: u64 = 0u64
         if n == 0u64 {
             if ErtsCall.make_existing_atom_len(
-                api.enif_make_existing_atom_len,
+                api.read_at(SLOT_enif_make_existing_atom_len),
                 env_raw,
                 cstr_ptr(c""),
                 std.ffi.CSize.from_u64(0u64),
@@ -794,7 +799,7 @@ defmodule Hema.Codegen do
             i = i + 1u64
         }
         let ok = ErtsCall.make_existing_atom_len(
-            api.enif_make_existing_atom_len,
+            api.read_at(SLOT_enif_make_existing_atom_len),
             env_raw,
             std.ffi.Ptr.as_const(buf_mut),
             std.ffi.CSize.from_u64(n),
@@ -806,42 +811,42 @@ defmodule Hema.Codegen do
         .Some(out_term)
     }
 
-    priv fn decode_bool(api: ErtsApi, env_raw: u64, term: u64) -> Option<bool>
+    priv fn decode_bool(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<bool>
         needs { std.Unsafe, LibcAlloc, ErtsCall }
     {
-        if term == api.atom_true { return .Some(true) }
-        if term == api.atom_false { return .Some(false) }
+        if term == api.read_at(SLOT_atom_true) { return .Some(true) }
+        if term == api.read_at(SLOT_atom_false) { return .Some(false) }
         .None
     }
 
-    priv fn encode_bool(api: ErtsApi, env_raw: u64, v: bool) -> Option<u64> needs { ErtsCall } {
+    priv fn encode_bool(api: std.ffi.Ptr<u64>, env_raw: u64, v: bool) -> Option<u64> needs { std.Unsafe, ErtsCall } {
         if v {
-            .Some(api.atom_true)
+            .Some(api.read_at(SLOT_atom_true))
         } else {
-            .Some(api.atom_false)
+            .Some(api.read_at(SLOT_atom_false))
         }
     }
 
-    priv fn make_tagged_tuple2(api: ErtsApi, env_raw: u64, tag: u64, payload: u64) -> u64
+    priv fn make_tagged_tuple2(api: std.ffi.Ptr<u64>, env_raw: u64, tag: u64, payload: u64) -> u64
         needs { std.Unsafe, LibcAlloc, ErtsCall }
     {
         let arr: [u64; 2] = [tag, payload]
-        ErtsCall.make_tuple_from_slice(api.enif_make_tuple_from_array, env_raw, arr, 2u32)
+        ErtsCall.make_tuple_from_slice(api.read_at(SLOT_enif_make_tuple_from_array), env_raw, arr, 2u32)
     }
 
-    priv fn make_ok_tuple(api: ErtsApi, env_raw: u64, val: u64) -> u64
+    priv fn make_ok_tuple(api: std.ffi.Ptr<u64>, env_raw: u64, val: u64) -> u64
         needs { std.Unsafe, LibcAlloc, ErtsCall }
     {
-        make_tagged_tuple2(api, env_raw, api.atom_ok, val)
+        make_tagged_tuple2(api, env_raw, api.read_at(SLOT_atom_ok), val)
     }
 
-    priv fn make_error_atom_tuple(api: ErtsApi, env_raw: u64, reason: u64) -> u64
+    priv fn make_error_atom_tuple(api: std.ffi.Ptr<u64>, env_raw: u64, reason: u64) -> u64
         needs { std.Unsafe, LibcAlloc, ErtsCall }
     {
-        make_tagged_tuple2(api, env_raw, api.atom_error, reason)
+        make_tagged_tuple2(api, env_raw, api.read_at(SLOT_atom_error), reason)
     }
 
-    priv fn decode_binary(api: ErtsApi, env_raw: u64, term: u64) -> Option<Vec<u8>>
+    priv fn decode_binary(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<Vec<u8>>
         needs { std.Unsafe, ErtsCall, LibcAlloc }
     {
         let bin = ErlNifBinary {
@@ -851,7 +856,7 @@ defmodule Hema.Codegen do
             spare0: 0u64,
             spare1: 0u64,
         }
-        if ErtsCall.inspect_binary(api.enif_inspect_binary, env_raw, term, mut bin) == 0i32 {
+        if ErtsCall.inspect_binary(api.read_at(SLOT_enif_inspect_binary), env_raw, term, mut bin) == 0i32 {
             return .None
         }
         let n = bin.size.to_u64()
@@ -873,13 +878,13 @@ defmodule Hema.Codegen do
         .Some(move out)
     }
 
-    priv fn encode_binary(api: ErtsApi, env_raw: u64, data: Vec<u8>) -> Option<u64>
+    priv fn encode_binary(api: std.ffi.Ptr<u64>, env_raw: u64, data: Vec<u8>) -> Option<u64>
         needs { std.Unsafe, ErtsCall, LibcAlloc }
     {
         let n = data.len()
         let bin_term: u64 = 0u64
         let dst_raw = ErtsCall.make_new_binary(
-            api.enif_make_new_binary,
+            api.read_at(SLOT_enif_make_new_binary),
             env_raw,
             std.ffi.CSize.from_u64(n),
             mut bin_term,
@@ -891,7 +896,7 @@ defmodule Hema.Codegen do
         .Some(bin_term)
     }
 
-    priv fn decode_iolist(api: ErtsApi, env_raw: u64, term: u64) -> Option<Vec<u8>>
+    priv fn decode_iolist(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<Vec<u8>>
         needs { std.Unsafe, ErtsCall, LibcAlloc }
     {
         let bin = ErlNifBinary {
@@ -901,7 +906,7 @@ defmodule Hema.Codegen do
             spare0: 0u64,
             spare1: 0u64,
         }
-        if ErtsCall.inspect_iolist_as_binary(api.enif_inspect_iolist_as_binary, env_raw, term, mut bin) == 0i32 {
+        if ErtsCall.inspect_iolist_as_binary(api.read_at(SLOT_enif_inspect_iolist_as_binary), env_raw, term, mut bin) == 0i32 {
             return .None
         }
         let n = bin.size.to_u64()
@@ -923,7 +928,7 @@ defmodule Hema.Codegen do
         .Some(move out)
     }
 
-    priv fn decode_string(api: ErtsApi, env_raw: u64, term: u64) -> Option<str>
+    priv fn decode_string(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<str>
         needs { std.Unsafe, ErtsCall, LibcAlloc }
     {
         let .Some(bytes) = decode_binary(api, env_raw, term) else { return .None }
@@ -934,13 +939,13 @@ defmodule Hema.Codegen do
         }
     }
 
-    priv fn encode_string(api: ErtsApi, env_raw: u64, s: str) -> Option<u64>
+    priv fn encode_string(api: std.ffi.Ptr<u64>, env_raw: u64, s: str) -> Option<u64>
         needs { std.Unsafe, ErtsCall, LibcAlloc }
     {
         let n = s.len()
         let bin_term: u64 = 0u64
         let dst_raw = ErtsCall.make_new_binary(
-            api.enif_make_new_binary,
+            api.read_at(SLOT_enif_make_new_binary),
             env_raw,
             std.ffi.CSize.from_u64(n),
             mut bin_term,
@@ -1783,10 +1788,10 @@ defmodule Hema.Codegen do
 
           """
                   let st_term: u64 = 0u64
-                  if ErtsCall.get_map_value(api.enif_get_map_value, env_raw, term, api.#{Map.fetch!(ctx.atoms, "__struct__")}, mut st_term) == 0i32 {
+                  if ErtsCall.get_map_value(api.read_at(SLOT_enif_get_map_value), env_raw, term, api.read_at(SLOT_#{Map.fetch!(ctx.atoms, "__struct__")}), mut st_term) == 0i32 {
                       return .None
                   }
-                  if st_term != api.#{Map.fetch!(ctx.atoms, mod_str)} {
+                  if st_term != api.read_at(SLOT_#{Map.fetch!(ctx.atoms, mod_str)}) {
                       return .None
                   }
           """
@@ -1802,7 +1807,7 @@ defmodule Hema.Codegen do
 
           """
                   let f_#{fstr}_t: u64 = 0u64
-                  if ErtsCall.get_map_value(api.enif_get_map_value, env_raw, term, api.#{Map.fetch!(ctx.atoms, fstr)}, mut f_#{fstr}_t) == 0i32 {
+                  if ErtsCall.get_map_value(api.read_at(SLOT_enif_get_map_value), env_raw, term, api.read_at(SLOT_#{Map.fetch!(ctx.atoms, fstr)}), mut f_#{fstr}_t) == 0i32 {
                       return .None
                   }
           #{dec}
@@ -1825,26 +1830,26 @@ defmodule Hema.Codegen do
 
       entries =
         if s.elixir_module do
-          [{"__struct__", "api.#{Map.fetch!(ctx.atoms, Atom.to_string(s.elixir_module))}"} | entries]
+          [{"__struct__", "api.read_at(SLOT_#{Map.fetch!(ctx.atoms, Atom.to_string(s.elixir_module))})"} | entries]
         else
           entries
         end
 
       total_entries = length(entries)
-      keys = Enum.map_join(entries, ", ", fn {name, _} -> "api.#{Map.fetch!(ctx.atoms, name)}" end)
+      keys = Enum.map_join(entries, ", ", fn {name, _} -> "api.read_at(SLOT_#{Map.fetch!(ctx.atoms, name)})" end)
       values = Enum.map_join(entries, ", ", fn {_, value} -> value end)
 
       """
-      priv fn decode_struct_#{s.name_str}(api: ErtsApi, env_raw: u64, term: u64) -> Option<#{s.blood_type}>
+      priv fn decode_struct_#{s.name_str}(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<#{s.blood_type}>
           needs { std.Unsafe, LibcAlloc, ErtsCall }
       {
-          if ErtsCall.is_map(api.enif_is_map, env_raw, term) == 0i32 { return .None }
+          if ErtsCall.is_map(api.read_at(SLOT_enif_is_map), env_raw, term) == 0i32 { return .None }
       #{struct_check}
       #{field_decodes}
           .Some(#{s.blood_type} { #{field_inits} })
       }
 
-      priv fn encode_struct_#{s.name_str}(api: ErtsApi, env_raw: u64, val: #{s.blood_type}) -> Option<u64>
+      priv fn encode_struct_#{s.name_str}(api: std.ffi.Ptr<u64>, env_raw: u64, val: #{s.blood_type}) -> Option<u64>
           needs { std.Unsafe, LibcAlloc, ErtsCall }
       {
       #{field_encodes}
@@ -1852,7 +1857,7 @@ defmodule Hema.Codegen do
           let vs: [u64; #{total_entries}] = [#{values}]
           let out_map: u64 = 0u64
           let ok = ErtsCall.make_map_from_slice(
-              api.enif_make_map_from_arrays,
+              api.read_at(SLOT_enif_make_map_from_arrays),
               env_raw,
               ks,
               vs,
@@ -1876,7 +1881,7 @@ defmodule Hema.Codegen do
 
       unit_decode_block =
         Enum.map_join(unit_variants, "\n", fn v ->
-          ~s|        if term == api.#{Map.fetch!(ctx.atoms, v.tag)} { return .Some(#{e.blood_type}.#{v.blood_variant}) }|
+          ~s|        if term == api.read_at(SLOT_#{Map.fetch!(ctx.atoms, v.tag)}) { return .Some(#{e.blood_type}.#{v.blood_variant}) }|
         end)
 
       payload_decode_block =
@@ -1897,7 +1902,7 @@ defmodule Hema.Codegen do
               ctor_args = Enum.map_join(1..n, ", ", &"move p_#{v.tag}_#{&1}")
 
               """
-                          if tag_term == api.#{Map.fetch!(ctx.atoms, v.tag)} && t_arity == #{n + 1}i32 {
+                          if tag_term == api.read_at(SLOT_#{Map.fetch!(ctx.atoms, v.tag)}) && t_arity == #{n + 1}i32 {
               #{decs}
                               return .Some(#{e.blood_type}.#{v.blood_variant}(#{ctor_args}))
                           }
@@ -1908,7 +1913,7 @@ defmodule Hema.Codegen do
           """
                   let t_arity: i32 = 0i32
                   let t_arr_raw: u64 = 0u64
-                  if ErtsCall.get_tuple(api.enif_get_tuple, env_raw, term, mut t_arity, mut t_arr_raw) != 0i32 && t_arity >= 2i32 && t_arr_raw != 0u64 {
+                  if ErtsCall.get_tuple(api.read_at(SLOT_enif_get_tuple), env_raw, term, mut t_arity, mut t_arr_raw) != 0i32 && t_arity >= 2i32 && t_arr_raw != 0u64 {
                       let t_arr = std.ffi.Ptr.from_raw<u64>(t_arr_raw)
                       let tag_term = t_arr.read_at(0u64)
           #{arms}
@@ -1921,7 +1926,7 @@ defmodule Hema.Codegen do
         Enum.map_join(e.variants, "\n", fn v ->
           case v.payloads do
             [] ->
-              ~s|            .#{v.blood_variant} => .Some(api.#{Map.fetch!(ctx.atoms, v.tag)})|
+              ~s|            .#{v.blood_variant} => .Some(api.read_at(SLOT_#{Map.fetch!(ctx.atoms, v.tag)}))|
 
             payloads ->
               n = length(payloads)
@@ -1938,8 +1943,8 @@ defmodule Hema.Codegen do
               """
                           .#{v.blood_variant}(#{bind_vars}) => {
               #{encs}
-                              let t_arr: [u64; #{n + 1}] = [api.#{Map.fetch!(ctx.atoms, v.tag)}, #{values}]
-                              let out_t = ErtsCall.make_tuple_from_slice(api.enif_make_tuple_from_array, env_raw, t_arr, #{n + 1}u32)
+                              let t_arr: [u64; #{n + 1}] = [api.read_at(SLOT_#{Map.fetch!(ctx.atoms, v.tag)}), #{values}]
+                              let out_t = ErtsCall.make_tuple_from_slice(api.read_at(SLOT_enif_make_tuple_from_array), env_raw, t_arr, #{n + 1}u32)
                               .Some(out_t)
                           }
               """
@@ -1948,7 +1953,7 @@ defmodule Hema.Codegen do
         end)
 
       """
-      priv fn decode_enum_#{e.name_str}(api: ErtsApi, env_raw: u64, term: u64) -> Option<#{e.blood_type}>
+      priv fn decode_enum_#{e.name_str}(api: std.ffi.Ptr<u64>, env_raw: u64, term: u64) -> Option<#{e.blood_type}>
           needs { std.Unsafe, LibcAlloc, ErtsCall }
       {
       #{unit_decode_block}
@@ -1956,7 +1961,7 @@ defmodule Hema.Codegen do
           .None
       }
 
-      priv fn encode_enum_#{e.name_str}(api: ErtsApi, env_raw: u64, val: #{e.blood_type}) -> Option<u64>
+      priv fn encode_enum_#{e.name_str}(api: std.ffi.Ptr<u64>, env_raw: u64, val: #{e.blood_type}) -> Option<u64>
           needs { std.Unsafe, LibcAlloc, ErtsCall }
       {
           match val {
@@ -1973,22 +1978,22 @@ defmodule Hema.Codegen do
     |> Enum.filter(&(Map.get(&1, :kind) == :typed and Map.get(&1, :send) != nil))
     |> Enum.map_join("\n\n", fn spec ->
       msg_ty = blood_type_str(spec.send, ctx)
-      fail_stmt = "ErtsCall.free_env(api.enif_free_env, env_raw); return false"
+      fail_stmt = "ErtsCall.free_env(api.read_at(SLOT_enif_free_env), env_raw); return false"
       enc = render_encode_stmt(spec.send, "msg", "msg_term", "        ", fail_stmt, ctx)
 
       """
       priv fn hema_send_#{spec.name_str}_#{spec.arity}(
-          api: ErtsApi,
+          api: std.ffi.Ptr<u64>,
           caller_env: u64,
           target_pid: u64,
           msg: #{msg_ty},
       ) -> bool needs { std.Unsafe, LibcAlloc, ErtsCall } {
-          let env_raw = ErtsCall.alloc_env(api.enif_alloc_env)
+          let env_raw = ErtsCall.alloc_env(api.read_at(SLOT_enif_alloc_env))
           if env_raw == 0u64 { return false }
       #{enc}
           let pid_box = ErlNifPid { pid: target_pid }
-          let sent = ErtsCall.send(api.enif_send, caller_env, mut pid_box, env_raw, msg_term)
-          ErtsCall.free_env(api.enif_free_env, env_raw)
+          let sent = ErtsCall.send(api.read_at(SLOT_enif_send), caller_env, mut pid_box, env_raw, msg_term)
+          ErtsCall.free_env(api.read_at(SLOT_enif_free_env), env_raw)
           sent != 0i32
       }
       """
@@ -1997,12 +2002,6 @@ defmodule Hema.Codegen do
   end
 
   # ---- Resource Codegen ----
-
-  defp render_resource_api_fields([]), do: ""
-
-  defp render_resource_api_fields(res_specs) do
-    Enum.map_join(res_specs, "\n", fn r -> "    #{r.api_field}: u64" end)
-  end
 
   defp render_resource_boxes([]), do: ""
 
@@ -2255,7 +2254,7 @@ defmodule Hema.Codegen do
         ""
       else
         """
-                    if argv_raw == 0u64 { return ErtsCall.make_badarg(api.enif_make_badarg, env_raw) }
+                    if argv_raw == 0u64 { return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw) }
                     let argv_ptr = std.ffi.Ptr.from_raw<u64>(argv_raw)
         """
       end
@@ -2274,29 +2273,29 @@ defmodule Hema.Codegen do
               if r.owned do
                 """
                             let #{var}_obj: u64 = 0u64
-                            if ErtsCall.get_resource(api.enif_get_resource, env_raw, argv_ptr.read_at(#{idx}u64), api.#{r.api_field}, mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
-                                return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+                            if ErtsCall.get_resource(api.read_at(SLOT_enif_get_resource), env_raw, argv_ptr.read_at(#{idx}u64), api.read_at(SLOT_#{r.api_field}), mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
+                                return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
                             }
                             let #{var}_box_ptr = std.ffi.MutPtr.from_raw<#{r.box_type}>(#{var}_obj)
                             let #{var}_mtx = #{var}_box_ptr.read().mtx
-                            if #{var}_mtx != 0u64 { ErtsCall.mutex_lock(api.enif_mutex_lock, #{var}_mtx) }
-                            defer { if #{var}_mtx != 0u64 { ErtsCall.mutex_unlock(api.enif_mutex_unlock, #{var}_mtx) } }
+                            if #{var}_mtx != 0u64 { ErtsCall.mutex_lock(api.read_at(SLOT_enif_mutex_lock), #{var}_mtx) }
+                            defer { if #{var}_mtx != 0u64 { ErtsCall.mutex_unlock(api.read_at(SLOT_enif_mutex_unlock), #{var}_mtx) } }
                             let #{var}_handle = #{var}_box_ptr.read().handle
                             let .Some(#{var}) = std.hot.try_box_take<#{r.blood_type}>(#{var}_handle) else {
-                                return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+                                return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
                             }
                             defer { let _ = std.hot.try_box_put<#{r.blood_type}>(#{var}_handle, move #{var}) }
                 """
               else
                 """
                             let #{var}_obj: u64 = 0u64
-                            if ErtsCall.get_resource(api.enif_get_resource, env_raw, argv_ptr.read_at(#{idx}u64), api.#{r.api_field}, mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
-                                return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+                            if ErtsCall.get_resource(api.read_at(SLOT_enif_get_resource), env_raw, argv_ptr.read_at(#{idx}u64), api.read_at(SLOT_#{r.api_field}), mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
+                                return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
                             }
                             let #{var}_box_ptr = std.ffi.MutPtr.from_raw<#{r.box_type}>(#{var}_obj)
                             let #{var}_mtx = #{var}_box_ptr.read().mtx
-                            if #{var}_mtx != 0u64 { ErtsCall.mutex_lock(api.enif_mutex_lock, #{var}_mtx) }
-                            defer { if #{var}_mtx != 0u64 { ErtsCall.mutex_unlock(api.enif_mutex_unlock, #{var}_mtx) } }
+                            if #{var}_mtx != 0u64 { ErtsCall.mutex_lock(api.read_at(SLOT_enif_mutex_lock), #{var}_mtx) }
+                            defer { if #{var}_mtx != 0u64 { ErtsCall.mutex_unlock(api.read_at(SLOT_enif_mutex_unlock), #{var}_mtx) } }
                             let #{var} = #{var}_box_ptr.read().data
                 """
               end
@@ -2309,16 +2308,16 @@ defmodule Hema.Codegen do
             if r.owned do
               code = """
                           let #{var}_obj: u64 = 0u64
-                          if ErtsCall.get_resource(api.enif_get_resource, env_raw, argv_ptr.read_at(#{idx}u64), api.#{r.api_field}, mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
-                              return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+                          if ErtsCall.get_resource(api.read_at(SLOT_enif_get_resource), env_raw, argv_ptr.read_at(#{idx}u64), api.read_at(SLOT_#{r.api_field}), mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
+                              return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
                           }
                           let #{var}_box_ptr = std.ffi.MutPtr.from_raw<#{r.box_type}>(#{var}_obj)
                           let #{var}_mtx = #{var}_box_ptr.read().mtx
-                          if #{var}_mtx != 0u64 { ErtsCall.mutex_lock(api.enif_mutex_lock, #{var}_mtx) }
-                          defer { if #{var}_mtx != 0u64 { ErtsCall.mutex_unlock(api.enif_mutex_unlock, #{var}_mtx) } }
+                          if #{var}_mtx != 0u64 { ErtsCall.mutex_lock(api.read_at(SLOT_enif_mutex_lock), #{var}_mtx) }
+                          defer { if #{var}_mtx != 0u64 { ErtsCall.mutex_unlock(api.read_at(SLOT_enif_mutex_unlock), #{var}_mtx) } }
                           let #{var}_handle = #{var}_box_ptr.read().handle
                           let .Some(#{var}) = std.hot.try_box_take<#{r.blood_type}>(#{var}_handle) else {
-                              return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+                              return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
                           }
                           defer { let _ = std.hot.try_box_put<#{r.blood_type}>(#{var}_handle, move #{var}) }
               """
@@ -2327,13 +2326,13 @@ defmodule Hema.Codegen do
             else
               code = """
                           let #{var}_obj: u64 = 0u64
-                          if ErtsCall.get_resource(api.enif_get_resource, env_raw, argv_ptr.read_at(#{idx}u64), api.#{r.api_field}, mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
-                              return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+                          if ErtsCall.get_resource(api.read_at(SLOT_enif_get_resource), env_raw, argv_ptr.read_at(#{idx}u64), api.read_at(SLOT_#{r.api_field}), mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
+                              return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
                           }
                           let #{var}_box_ptr = std.ffi.MutPtr.from_raw<#{r.box_type}>(#{var}_obj)
                           let #{var}_mtx = #{var}_box_ptr.read().mtx
-                          if #{var}_mtx != 0u64 { ErtsCall.mutex_lock(api.enif_mutex_lock, #{var}_mtx) }
-                          defer { if #{var}_mtx != 0u64 { ErtsCall.mutex_unlock(api.enif_mutex_unlock, #{var}_mtx) } }
+                          if #{var}_mtx != 0u64 { ErtsCall.mutex_lock(api.read_at(SLOT_enif_mutex_lock), #{var}_mtx) }
+                          defer { if #{var}_mtx != 0u64 { ErtsCall.mutex_unlock(api.read_at(SLOT_enif_mutex_unlock), #{var}_mtx) } }
                           let #{var}_box = #{var}_box_ptr.read()
                           let #{var} = #{var}_box.data
               """
@@ -2351,7 +2350,7 @@ defmodule Hema.Codegen do
                 "argv_ptr.read_at(#{idx}u64)",
                 var,
                 "            ",
-                "return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)",
+                "return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)",
                 type_ctx
               )
 
@@ -2362,7 +2361,7 @@ defmodule Hema.Codegen do
     call_arg_exprs =
       if timeslice do
         call_arg_exprs ++
-          ["{ pct: i32 => ErtsCall.consume_timeslice(api.enif_consume_timeslice, env_raw, pct) != 0i32 }"]
+          ["{ pct: i32 => ErtsCall.consume_timeslice(api.read_at(SLOT_enif_consume_timeslice), env_raw, pct) != 0i32 }"]
       else
         call_arg_exprs
       end
@@ -2393,9 +2392,9 @@ defmodule Hema.Codegen do
 
               action =
                 if result_mode? do
-                  "return make_error_atom_tuple(api, env_raw, api.#{Map.fetch!(type_ctx.atoms, reason)})"
+                  "return make_error_atom_tuple(api, env_raw, api.read_at(SLOT_#{Map.fetch!(type_ctx.atoms, reason)}))"
                 else
-                  "return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)"
+                  "return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)"
                 end
 
               "                #{pattern} => #{action}"
@@ -2434,8 +2433,8 @@ defmodule Hema.Codegen do
     priv fn #{inner_c_sym}(env_raw: u64, argc: i32, argv_raw: u64, api_raw: u64) -> u64 {
         provide { std.Unsafe } {
             provide { LibcAlloc, ErtsCall } {
-                let api = std.ffi.Ptr.from_raw<ErtsApi>(api_raw).read()
-                if argc != #{arity}i32 { return ErtsCall.make_badarg(api.enif_make_badarg, env_raw) }
+                let api = std.ffi.Ptr.from_raw<u64>(api_raw)
+                if argc != #{arity}i32 { return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw) }
     #{argv_bind}#{Enum.join(decode_stmts, "\n")}
     #{call_block}
     #{wb_block}#{encode_block}
@@ -2468,9 +2467,9 @@ defmodule Hema.Codegen do
                 let env_raw = env_ptr.raw()
                 let api_raw = #{lookup}(env_raw)
                 if api_raw == 0u64 { return badarg_dynamic(env_raw) }
-                let api = std.ffi.Ptr.from_raw<ErtsApi>(api_raw).read()
-                let thr = ErtsCall.thread_type(api.enif_thread_type)
-                ErtsCall.make_int(api.enif_make_int, env_raw, thr)
+                let api = std.ffi.Ptr.from_raw<u64>(api_raw)
+                let thr = ErtsCall.thread_type(api.read_at(SLOT_enif_thread_type))
+                ErtsCall.make_int(api.read_at(SLOT_enif_make_int), env_raw, thr)
             }
         }
     }
@@ -2499,7 +2498,7 @@ defmodule Hema.Codegen do
                 let inner_fp = NifSymbols.#{inner_sym_fn}().raw()
                 let out_term = ErtsCall.run_nif_inner(inner_fp, env_raw, argc, argv_raw, api_raw)
                 if BloodRtHooks.cdylib_last_trap() != 0i32 {
-                    let api = std.ffi.Ptr.from_raw<ErtsApi>(api_raw).read()
+                    let api = std.ffi.Ptr.from_raw<u64>(api_raw)
                     return raise_blood_trap(api, env_raw, BloodRtHooks.last_trap_code())
                 }
                 out_term
@@ -2542,7 +2541,7 @@ defmodule Hema.Codegen do
 
     """
     #{indent}let #{var}_raw: u64 = #{term_expr}
-    #{indent}let #{var}: Option<#{inner_ty}> = if #{var}_raw == api.atom_nil {
+    #{indent}let #{var}: Option<#{inner_ty}> = if #{var}_raw == api.read_at(SLOT_atom_nil) {
     #{indent}    .None
     #{indent}} else {
     #{inner_decode}
@@ -2567,7 +2566,7 @@ defmodule Hema.Codegen do
     """
     #{indent}let #{var}_arity: i32 = 0i32
     #{indent}let #{var}_arr_raw: u64 = 0u64
-    #{indent}if ErtsCall.get_tuple(api.enif_get_tuple, env_raw, #{term_expr}, mut #{var}_arity, mut #{var}_arr_raw) == 0i32 || #{var}_arity != #{n}i32 || #{var}_arr_raw == 0u64 {
+    #{indent}if ErtsCall.get_tuple(api.read_at(SLOT_enif_get_tuple), env_raw, #{term_expr}, mut #{var}_arity, mut #{var}_arr_raw) == 0i32 || #{var}_arity != #{n}i32 || #{var}_arr_raw == 0u64 {
     #{indent}    #{fail_stmt}
     #{indent}}
     #{indent}let #{var}_arr = std.ffi.Ptr.from_raw<u64>(#{var}_arr_raw)
@@ -2585,7 +2584,7 @@ defmodule Hema.Codegen do
 
     """
     #{indent}let #{var}_len: u32 = 0u32
-    #{indent}if ErtsCall.get_list_length(api.enif_get_list_length, env_raw, #{term_expr}, mut #{var}_len) == 0i32 {
+    #{indent}if ErtsCall.get_list_length(api.read_at(SLOT_enif_get_list_length), env_raw, #{term_expr}, mut #{var}_len) == 0i32 {
     #{indent}    #{fail_stmt}
     #{indent}}
     #{indent}let #{var}: Vec<#{elem_ty}> = Vec.with_capacity(#{var}_len.to_u64())
@@ -2594,7 +2593,7 @@ defmodule Hema.Codegen do
     #{indent}while #{var}_i < #{var}_len {
     #{indent}    let #{var}_hd: u64 = 0u64
     #{indent}    let #{var}_tl: u64 = 0u64
-    #{indent}    if ErtsCall.get_list_cell(api.enif_get_list_cell, env_raw, #{var}_cur, mut #{var}_hd, mut #{var}_tl) == 0i32 {
+    #{indent}    if ErtsCall.get_list_cell(api.read_at(SLOT_enif_get_list_cell), env_raw, #{var}_cur, mut #{var}_hd, mut #{var}_tl) == 0i32 {
     #{indent}        #{fail_stmt}
     #{indent}    }
     #{elem_decode}
@@ -2609,34 +2608,34 @@ defmodule Hema.Codegen do
   defp render_decode_stmt({:map, k_type, v_type}, term_expr, var, indent, fail_stmt, ctx) do
     k_ty = blood_type_str(k_type, ctx)
     v_ty = blood_type_str(v_type, ctx)
-    cleanup_fail = "ErtsCall.map_iter_destroy(api.enif_map_iterator_destroy, env_raw, mut #{var}_iter); #{fail_stmt}"
+    cleanup_fail = "ErtsCall.map_iter_destroy(api.read_at(SLOT_enif_map_iterator_destroy), env_raw, mut #{var}_iter); #{fail_stmt}"
 
     k_decode = render_decode_stmt(k_type, "#{var}_kt", "#{var}_k", indent <> "    ", cleanup_fail, ctx)
     v_decode = render_decode_stmt(v_type, "#{var}_vt", "#{var}_v", indent <> "    ", cleanup_fail, ctx)
 
     """
-    #{indent}if ErtsCall.is_map(api.enif_is_map, env_raw, #{term_expr}) == 0i32 {
+    #{indent}if ErtsCall.is_map(api.read_at(SLOT_enif_is_map), env_raw, #{term_expr}) == 0i32 {
     #{indent}    #{fail_stmt}
     #{indent}}
     #{indent}let #{var}_sz = std.ffi.CSize.from_u64(0u64)
-    #{indent}if ErtsCall.get_map_size(api.enif_get_map_size, env_raw, #{term_expr}, mut #{var}_sz) == 0i32 {
+    #{indent}if ErtsCall.get_map_size(api.read_at(SLOT_enif_get_map_size), env_raw, #{term_expr}, mut #{var}_sz) == 0i32 {
     #{indent}    #{fail_stmt}
     #{indent}}
     #{indent}let #{var}: Map<#{k_ty}, #{v_ty}> = Map.new()
     #{indent}if #{var}_sz.to_u64() > 0u64 {
     #{indent}    let #{var}_iter = ErlNifMapIterator { w0: 0u64, w1: 0u64, w2: 0u64, w3: 0u64, w4: 0u64, w5: 0u64, w6: 0u64 }
-    #{indent}    if ErtsCall.map_iter_create(api.enif_map_iterator_create, env_raw, #{term_expr}, mut #{var}_iter, ERL_NIF_MAP_ITERATOR_FIRST) == 0i32 {
+    #{indent}    if ErtsCall.map_iter_create(api.read_at(SLOT_enif_map_iterator_create), env_raw, #{term_expr}, mut #{var}_iter, ERL_NIF_MAP_ITERATOR_FIRST) == 0i32 {
     #{indent}        #{fail_stmt}
     #{indent}    }
     #{indent}    let #{var}_kt: u64 = 0u64
     #{indent}    let #{var}_vt: u64 = 0u64
-    #{indent}    while ErtsCall.map_iter_get_pair(api.enif_map_iterator_get_pair, env_raw, mut #{var}_iter, mut #{var}_kt, mut #{var}_vt) != 0i32 {
+    #{indent}    while ErtsCall.map_iter_get_pair(api.read_at(SLOT_enif_map_iterator_get_pair), env_raw, mut #{var}_iter, mut #{var}_kt, mut #{var}_vt) != 0i32 {
     #{k_decode}
     #{v_decode}
     #{indent}        #{var}.insert(move #{var}_k, move #{var}_v)
-    #{indent}        let _ = ErtsCall.map_iter_next(api.enif_map_iterator_next, env_raw, mut #{var}_iter)
+    #{indent}        let _ = ErtsCall.map_iter_next(api.read_at(SLOT_enif_map_iterator_next), env_raw, mut #{var}_iter)
     #{indent}    }
-    #{indent}    ErtsCall.map_iter_destroy(api.enif_map_iterator_destroy, env_raw, mut #{var}_iter)
+    #{indent}    ErtsCall.map_iter_destroy(api.read_at(SLOT_enif_map_iterator_destroy), env_raw, mut #{var}_iter)
     #{indent}}
     """
     |> String.trim_trailing()
@@ -2648,49 +2647,49 @@ defmodule Hema.Codegen do
     if r.owned do
       """
                   let .Ok(res_handle) = std.hot.try_box_new_shared<#{r.blood_type}>(move #{val_expr}) else {
-                      return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+                      return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
                   }
                   let res_obj = ErtsCall.alloc_resource(
-                      api.enif_alloc_resource,
-                      api.#{r.api_field},
+                      api.read_at(SLOT_enif_alloc_resource),
+                      api.read_at(SLOT_#{r.api_field}),
                       std.ffi.CSize.from_u64(std.mem.size_of<#{r.box_type}>()),
                   )
                   if res_obj == 0u64 {
                       let _ = std.hot.try_box_drop<#{r.blood_type}>(res_handle)
-                      return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+                      return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
                   }
-                  let res_mtx = ErtsCall.mutex_create(api.enif_mutex_create, c"hema_res_#{r.name_str}")
+                  let res_mtx = ErtsCall.mutex_create(api.read_at(SLOT_enif_mutex_create), c"hema_res_#{r.name_str}")
                   if res_mtx == 0u64 {
                       let _ = std.hot.try_box_drop<#{r.blood_type}>(res_handle)
-                      ErtsCall.release_resource(api.enif_release_resource, res_obj)
-                      return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+                      ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
+                      return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
                   }
                   std.ffi.MutPtr.from_raw<#{r.box_type}>(res_obj).write(
                       #{r.box_type} { mtx: res_mtx, handle: res_handle },
                   )
-                  let res_term = ErtsCall.make_resource(api.enif_make_resource, env_raw, res_obj)
-                  ErtsCall.release_resource(api.enif_release_resource, res_obj)
+                  let res_term = ErtsCall.make_resource(api.read_at(SLOT_enif_make_resource), env_raw, res_obj)
+                  ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
                   #{final_expr}
       """
       |> String.trim_trailing()
     else
       """
                   let res_obj = ErtsCall.alloc_resource(
-                      api.enif_alloc_resource,
-                      api.#{r.api_field},
+                      api.read_at(SLOT_enif_alloc_resource),
+                      api.read_at(SLOT_#{r.api_field}),
                       std.ffi.CSize.from_u64(std.mem.size_of<#{r.box_type}>()),
                   )
-                  if res_obj == 0u64 { return ErtsCall.make_badarg(api.enif_make_badarg, env_raw) }
-                  let res_mtx = ErtsCall.mutex_create(api.enif_mutex_create, c"hema_res_#{r.name_str}")
+                  if res_obj == 0u64 { return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw) }
+                  let res_mtx = ErtsCall.mutex_create(api.read_at(SLOT_enif_mutex_create), c"hema_res_#{r.name_str}")
                   if res_mtx == 0u64 {
-                      ErtsCall.release_resource(api.enif_release_resource, res_obj)
-                      return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+                      ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
+                      return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
                   }
                   std.ffi.MutPtr.from_raw<#{r.box_type}>(res_obj).write(
                       #{r.box_type} { mtx: res_mtx, data: #{val_expr} },
                   )
-                  let res_term = ErtsCall.make_resource(api.enif_make_resource, env_raw, res_obj)
-                  ErtsCall.release_resource(api.enif_release_resource, res_obj)
+                  let res_term = ErtsCall.make_resource(api.read_at(SLOT_enif_make_resource), env_raw, res_obj)
+                  ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
                   #{final_expr}
       """
       |> String.trim_trailing()
@@ -2700,7 +2699,7 @@ defmodule Hema.Codegen do
   defp render_return_encode(:ok, val_expr, _res_map, _ctx) do
     """
                 let _ = #{val_expr}
-                api.atom_ok
+                api.read_at(SLOT_atom_ok)
     """
     |> String.trim_trailing()
   end
@@ -2708,7 +2707,7 @@ defmodule Hema.Codegen do
   defp render_return_encode({:result, :ok}, val_expr, _res_map, _ctx) do
     """
                 let _ = #{val_expr}
-                api.atom_ok
+                api.read_at(SLOT_atom_ok)
     """
     |> String.trim_trailing()
   end
@@ -2723,17 +2722,17 @@ defmodule Hema.Codegen do
                     spare0: 0u64,
                     spare1: 0u64,
                 }
-                if ErtsCall.inspect_binary(api.enif_inspect_binary, env_raw, sub_src_term, mut sub_bin) == 0i32 {
-                    return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+                if ErtsCall.inspect_binary(api.read_at(SLOT_enif_inspect_binary), env_raw, sub_src_term, mut sub_bin) == 0i32 {
+                    return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
                 }
                 let sub_total = sub_bin.size.to_u64()
                 let sub_pos = #{val_expr}.0
                 let sub_len = #{val_expr}.1
                 if sub_pos > sub_total || sub_len > sub_total - sub_pos {
-                    return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)
+                    return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
                 }
                 ErtsCall.make_sub_binary(
-                    api.enif_make_sub_binary,
+                    api.read_at(SLOT_enif_make_sub_binary),
                     env_raw,
                     sub_src_term,
                     std.ffi.CSize.from_u64(sub_pos),
@@ -2760,7 +2759,7 @@ defmodule Hema.Codegen do
         val_expr,
         "hema_out_term",
         "            ",
-        "return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)",
+        "return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)",
         ctx
       )
 
@@ -2779,7 +2778,7 @@ defmodule Hema.Codegen do
         val_expr,
         "hema_out_term",
         "            ",
-        "return ErtsCall.make_badarg(api.enif_make_badarg, env_raw)",
+        "return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)",
         ctx
       )
 
@@ -2811,7 +2810,7 @@ defmodule Hema.Codegen do
 
     """
     #{indent}let #{out_var}: u64 = match #{val_expr} {
-    #{indent}    .None => api.atom_nil
+    #{indent}    .None => api.read_at(SLOT_atom_nil)
     #{indent}    .Some(#{out_var}_val) => {
     #{inner_enc}
     #{indent}        #{out_var}_enc
@@ -2836,7 +2835,7 @@ defmodule Hema.Codegen do
     #{indent}    }
     #{indent}    .Err(#{out_var}_err) => {
     #{err_enc}
-    #{indent}        make_tagged_tuple2(api, env_raw, api.atom_error, #{out_var}_err_t)
+    #{indent}        make_tagged_tuple2(api, env_raw, api.read_at(SLOT_atom_error), #{out_var}_err_t)
     #{indent}    }
     #{indent}}
     """
@@ -2857,7 +2856,7 @@ defmodule Hema.Codegen do
     """
     #{elem_encodes}
     #{indent}let #{out_var}_arr: [u64; #{n}] = [#{values}]
-    #{indent}let #{out_var} = ErtsCall.make_tuple_from_slice(api.enif_make_tuple_from_array, env_raw, #{out_var}_arr, #{n}u32)
+    #{indent}let #{out_var} = ErtsCall.make_tuple_from_slice(api.read_at(SLOT_enif_make_tuple_from_array), env_raw, #{out_var}_arr, #{n}u32)
     """
     |> String.trim_trailing()
   end
@@ -2878,7 +2877,7 @@ defmodule Hema.Codegen do
     """
     #{indent}let #{out_var}_len = #{val_expr}.len()
     #{indent}let #{out_var}: u64 = if #{out_var}_len == 0u64 {
-    #{indent}    ErtsCall.make_list_from_array(api.enif_make_list_from_array, env_raw, .None, 0u32)
+    #{indent}    ErtsCall.make_list_from_array(api.read_at(SLOT_enif_make_list_from_array), env_raw, .None, 0u32)
     #{indent}} else {
     #{indent}    let #{out_var}_arr_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(#{out_var}_len), std.ffi.CSize.from_u64(8u64))
     #{indent}    if #{out_var}_arr_raw == 0u64 { #{fail_stmt} }
@@ -2889,7 +2888,7 @@ defmodule Hema.Codegen do
     #{indent}        #{out_var}_arr.write_at(#{out_var}_i, #{out_var}_el)
     #{indent}        #{out_var}_i = #{out_var}_i + 1u64
     #{indent}    }
-    #{indent}    let #{out_var}_res = ErtsCall.make_list_from_array(api.enif_make_list_from_array, env_raw, .Some(std.ffi.Ptr.as_const(#{out_var}_arr)), #{out_var}_len.to_u32())
+    #{indent}    let #{out_var}_res = ErtsCall.make_list_from_array(api.read_at(SLOT_enif_make_list_from_array), env_raw, .Some(std.ffi.Ptr.as_const(#{out_var}_arr)), #{out_var}_len.to_u32())
     #{indent}    LibcAlloc.free(#{out_var}_arr_raw)
     #{indent}    #{out_var}_res
     #{indent}}
@@ -2907,7 +2906,7 @@ defmodule Hema.Codegen do
     """
     #{indent}let #{out_var}_len = #{val_expr}.len()
     #{indent}let #{out_var}: u64 = if #{out_var}_len == 0u64 {
-    #{indent}    ErtsCall.make_new_map(api.enif_make_new_map, env_raw)
+    #{indent}    ErtsCall.make_new_map(api.read_at(SLOT_enif_make_new_map), env_raw)
     #{indent}} else {
     #{indent}    let #{out_var}_ks_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(#{out_var}_len), std.ffi.CSize.from_u64(8u64))
     #{indent}    let #{out_var}_vs_raw = LibcAlloc.calloc(std.ffi.CSize.from_u64(#{out_var}_len), std.ffi.CSize.from_u64(8u64))
@@ -2928,7 +2927,7 @@ defmodule Hema.Codegen do
     #{indent}        #{out_var}_i = #{out_var}_i + 1u64
     #{indent}    }
     #{indent}    let #{out_var}_map: u64 = 0u64
-    #{indent}    let #{out_var}_ok = ErtsCall.make_map_from_arrays(api.enif_make_map_from_arrays, env_raw, std.ffi.Ptr.as_const(#{out_var}_ks), std.ffi.Ptr.as_const(#{out_var}_vs), std.ffi.CSize.from_u64(#{out_var}_len), mut #{out_var}_map)
+    #{indent}    let #{out_var}_ok = ErtsCall.make_map_from_arrays(api.read_at(SLOT_enif_make_map_from_arrays), env_raw, std.ffi.Ptr.as_const(#{out_var}_ks), std.ffi.Ptr.as_const(#{out_var}_vs), std.ffi.CSize.from_u64(#{out_var}_len), mut #{out_var}_map)
     #{indent}    LibcAlloc.free(#{out_var}_ks_raw)
     #{indent}    LibcAlloc.free(#{out_var}_vs_raw)
     #{indent}    if #{out_var}_ok == 0i32 { #{fail_stmt} }
