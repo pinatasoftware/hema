@@ -187,8 +187,10 @@ defmodule Hema.ApiSlotTest do
     assert source =~ "fptr: NifSymbols.nif_add_2_dynamic()"
     assert source =~ "let api_raw = load_api_dynamic(env_raw)"
 
-    # Outer wrapper must only materialize the ErtsApi struct value on the trap path.
+    # Generated wrappers must never copy the ErtsApi struct by value; they pass Ptr<u64>.
+    refute source =~ "Ptr.from_raw<ErtsApi>(api_raw).read()"
+
     assert source =~
-             ~r/if BloodRtHooks\.cdylib_last_trap\(\) != 0i32 \{\s+let api = std\.ffi\.Ptr\.from_raw<ErtsApi>\(api_raw\)\.read\(\)\s+return raise_blood_trap/
+             ~r/if BloodRtHooks\.cdylib_last_trap\(\) != 0i32 \{\s+let api = std\.ffi\.Ptr\.from_raw<u64>\(api_raw\)\s+return raise_blood_trap/
   end
 end
