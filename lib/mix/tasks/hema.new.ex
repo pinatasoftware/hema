@@ -155,16 +155,7 @@ defmodule Mix.Tasks.Hema.New do
         caps: []
         ffi: Ffi {
             symbols: [
-                "@indirect",
-                "calloc",
-                "free",
-                "dlsym",
-                "strlen",
-                "blood_last_trap_code",
-                "blood_last_trap_msg",
-                "blood_cdylib_last_trap",
-                "nif_init",
-                "hema_gen_*",
+    #{Enum.map_join(Hema.Codegen.required_ffi_symbols(), "\n", &"            #{inspect(&1)},")}
             ]
         }
     }
