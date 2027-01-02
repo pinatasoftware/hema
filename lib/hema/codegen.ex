@@ -198,6 +198,7 @@ defmodule Hema.Codegen do
 
     ctx = %{
       res_names: MapSet.new(res_specs, & &1.name),
+      resources: Map.new(res_specs, &{&1.name, &1}),
       struct_names: MapSet.new(struct_specs, & &1.name),
       enum_names: MapSet.new(enum_specs, & &1.name),
       structs: Map.new(struct_specs, &{&1.name, &1}),
@@ -1276,12 +1277,19 @@ defmodule Hema.Codegen do
       raise ArgumentError, "Hema resource :owned must be a boolean, got: #{inspect(owned)}"
     end
 
+    immutable = Keyword.get(opts, :immutable, false)
+
+    unless is_boolean(immutable) do
+      raise ArgumentError, "Hema resource :immutable must be a boolean, got: #{inspect(immutable)}"
+    end
+
     %{
       name: name,
       name_str: name_str,
       blood_type: blood_type,
       dtor: dtor,
       owned: owned,
+      immutable: immutable,
       box_type: "ResBox_#{name_str}",
       api_field: "res_rt_#{name_str}",
       dtor_c_sym: "hema_gen_res_#{name_str}_dtor",
@@ -1474,6 +1482,24 @@ defmodule Hema.Codegen do
 
         Enum.each(args, &validate_arg_type!(&1, ctx))
 
+        dup_owned_imm =
+          args
+          |> Enum.flat_map(fn
+            {:resource, rname} ->
+              r = Map.fetch!(ctx.resources, rname)
+              if r.owned and r.immutable, do: [rname], else: []
+
+            _ ->
+              []
+          end)
+          |> Enum.frequencies()
+          |> Enum.filter(fn {_k, c} -> c > 1 end)
+
+        if dup_owned_imm != [] do
+          raise ArgumentError,
+                "Hema NIF #{name}/#{arity}: owned immutable resource #{inspect(elem(hd(dup_owned_imm), 0))} cannot appear more than once in :args"
+        end
+
         returns = Keyword.get(opts, :returns, :i64)
         validate_return_type!(returns, ctx, arity)
 
@@ -1575,6 +1601,11 @@ defmodule Hema.Codegen do
       {:resource_mut, rname} ->
         unless MapSet.member?(ctx.res_names, rname) do
           raise ArgumentError, "Unknown Hema resource #{inspect(rname)} in :args"
+        end
+
+        if Map.fetch!(ctx.resources, rname).immutable do
+          raise ArgumentError,
+                "Hema resource #{inspect(rname)} is declared `immutable: true` and cannot be bound as `{:resource_mut, #{inspect(rname)}}`"
         end
 
       other ->
@@ -2019,13 +2050,13 @@ defmodule Hema.Codegen do
   defp render_resource_boxes(res_specs) do
     Enum.map_join(res_specs, "\n\n", fn r ->
       payload_field = if r.owned, do: "handle: u64", else: "data: #{r.blood_type}"
+      mtx_field = if r.immutable, do: "", else: "    mtx: u64\n"
 
       """
       @derive(Copy)
       @repr(C)
       priv struct #{r.box_type} {
-          mtx: u64
-          #{payload_field}
+      #{mtx_field}    #{payload_field}
       }
       """
       |> String.trim_trailing()
@@ -2120,6 +2151,22 @@ defmodule Hema.Codegen do
           ""
         end
 
+      mtx_destroy =
+        if r.immutable do
+          ""
+        else
+          """
+                      let bx = std.ffi.Ptr.from_raw<#{r.box_type}>(obj_ptr.raw()).read()
+                      if bx.mtx != 0u64 {
+                          let destroy_fp = LibcAlloc.dlsym(rtld_default(), c"enif_mutex_destroy")
+                          if destroy_fp != 0u64 {
+                              ErtsCall.mutex_destroy(destroy_fp, bx.mtx)
+                          }
+                      }
+          """
+          |> String.trim_trailing()
+        end
+
       """
       #{inner_fn}
 
@@ -2131,14 +2178,8 @@ defmodule Hema.Codegen do
           provide { std.Unsafe } {
               provide { LibcAlloc, ErtsCall, NifSymbols } {
                   let .Some(obj_ptr) = obj else { return () }
-                  let bx = std.ffi.Ptr.from_raw<#{r.box_type}>(obj_ptr.raw()).read()
       #{call_dtor}
-                  if bx.mtx != 0u64 {
-                      let destroy_fp = LibcAlloc.dlsym(rtld_default(), c"enif_mutex_destroy")
-                      if destroy_fp != 0u64 {
-                          ErtsCall.mutex_destroy(destroy_fp, bx.mtx)
-                      }
-                  }
+      #{mtx_destroy}
               }
           }
       }
@@ -2281,34 +2322,75 @@ defmodule Hema.Codegen do
             r = Map.fetch!(res_map, rname)
 
             code =
-              if r.owned do
-                """
-                            let #{var}_obj: u64 = 0u64
-                            if ErtsCall.get_resource(api.read_at(SLOT_enif_get_resource), env_raw, argv_ptr.read_at(#{idx}u64), api.read_at(SLOT_#{r.api_field}), mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
-                                return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
-                            }
-                            let #{var}_box_ptr = std.ffi.MutPtr.from_raw<#{r.box_type}>(#{var}_obj)
-                            let #{var}_mtx = #{var}_box_ptr.read().mtx
-                            if #{var}_mtx != 0u64 { ErtsCall.mutex_lock(api.read_at(SLOT_enif_mutex_lock), #{var}_mtx) }
-                            defer { if #{var}_mtx != 0u64 { ErtsCall.mutex_unlock(api.read_at(SLOT_enif_mutex_unlock), #{var}_mtx) } }
-                            let #{var}_handle = #{var}_box_ptr.read().handle
-                            let .Some(#{var}) = std.hot.try_box_take<#{r.blood_type}>(#{var}_handle) else {
-                                return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
-                            }
-                            defer { let _ = std.hot.try_box_put<#{r.blood_type}>(#{var}_handle, move #{var}) }
-                """
-              else
-                """
-                            let #{var}_obj: u64 = 0u64
-                            if ErtsCall.get_resource(api.read_at(SLOT_enif_get_resource), env_raw, argv_ptr.read_at(#{idx}u64), api.read_at(SLOT_#{r.api_field}), mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
-                                return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
-                            }
-                            let #{var}_box_ptr = std.ffi.MutPtr.from_raw<#{r.box_type}>(#{var}_obj)
-                            let #{var}_mtx = #{var}_box_ptr.read().mtx
-                            if #{var}_mtx != 0u64 { ErtsCall.mutex_lock(api.read_at(SLOT_enif_mutex_lock), #{var}_mtx) }
-                            defer { if #{var}_mtx != 0u64 { ErtsCall.mutex_unlock(api.read_at(SLOT_enif_mutex_unlock), #{var}_mtx) } }
-                            let #{var} = #{var}_box_ptr.read().data
-                """
+              cond do
+                r.owned and r.immutable ->
+                  """
+                              let #{var}_obj: u64 = 0u64
+                              if ErtsCall.get_resource(api.read_at(SLOT_enif_get_resource), env_raw, argv_ptr.read_at(#{idx}u64), api.read_at(SLOT_#{r.api_field}), mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
+                                  return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                              }
+                              let #{var}_handle = std.ffi.Ptr.from_raw<#{r.box_type}>(#{var}_obj).read().handle
+                              let #{var}_opt: Option<#{r.blood_type}> = {
+                                  let found: Option<#{r.blood_type}> = .None
+                                  let done: bool = false
+                                  while !done {
+                                      match std.hot.try_box_claim<#{r.blood_type}>(#{var}_handle) {
+                                          .Claimed { value } => {
+                                              found = .Some(move value)
+                                              done = true
+                                          }
+                                          .Busy => {}
+                                          .Invalid => {
+                                              done = true
+                                          }
+                                      }
+                                  }
+                                  move found
+                              }
+                              let .Some(#{var}) = move #{var}_opt else {
+                                  return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                              }
+                              defer { let _ = std.hot.try_box_put<#{r.blood_type}>(#{var}_handle, move #{var}) }
+                  """
+
+                r.owned ->
+                  """
+                              let #{var}_obj: u64 = 0u64
+                              if ErtsCall.get_resource(api.read_at(SLOT_enif_get_resource), env_raw, argv_ptr.read_at(#{idx}u64), api.read_at(SLOT_#{r.api_field}), mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
+                                  return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                              }
+                              let #{var}_box_ptr = std.ffi.MutPtr.from_raw<#{r.box_type}>(#{var}_obj)
+                              let #{var}_mtx = #{var}_box_ptr.read().mtx
+                              if #{var}_mtx != 0u64 { ErtsCall.mutex_lock(api.read_at(SLOT_enif_mutex_lock), #{var}_mtx) }
+                              defer { if #{var}_mtx != 0u64 { ErtsCall.mutex_unlock(api.read_at(SLOT_enif_mutex_unlock), #{var}_mtx) } }
+                              let #{var}_handle = #{var}_box_ptr.read().handle
+                              let .Some(#{var}) = std.hot.try_box_take<#{r.blood_type}>(#{var}_handle) else {
+                                  return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                              }
+                              defer { let _ = std.hot.try_box_put<#{r.blood_type}>(#{var}_handle, move #{var}) }
+                  """
+
+                r.immutable ->
+                  """
+                              let #{var}_obj: u64 = 0u64
+                              if ErtsCall.get_resource(api.read_at(SLOT_enif_get_resource), env_raw, argv_ptr.read_at(#{idx}u64), api.read_at(SLOT_#{r.api_field}), mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
+                                  return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                              }
+                              let #{var} = std.ffi.Ptr.from_raw<#{r.box_type}>(#{var}_obj).read().data
+                  """
+
+                true ->
+                  """
+                              let #{var}_obj: u64 = 0u64
+                              if ErtsCall.get_resource(api.read_at(SLOT_enif_get_resource), env_raw, argv_ptr.read_at(#{idx}u64), api.read_at(SLOT_#{r.api_field}), mut #{var}_obj) == 0i32 || #{var}_obj == 0u64 {
+                                  return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                              }
+                              let #{var}_box_ptr = std.ffi.MutPtr.from_raw<#{r.box_type}>(#{var}_obj)
+                              let #{var}_mtx = #{var}_box_ptr.read().mtx
+                              if #{var}_mtx != 0u64 { ErtsCall.mutex_lock(api.read_at(SLOT_enif_mutex_lock), #{var}_mtx) }
+                              defer { if #{var}_mtx != 0u64 { ErtsCall.mutex_unlock(api.read_at(SLOT_enif_mutex_unlock), #{var}_mtx) } }
+                              let #{var} = #{var}_box_ptr.read().data
+                  """
               end
 
             {stmts ++ [String.trim_trailing(code)], cargs ++ [var], writebacks, unlocks}
@@ -2839,55 +2921,97 @@ defmodule Hema.Codegen do
   # ---- Recursive Encode Codegen ----
 
   defp render_resource_alloc_block(r, val_expr, final_expr) do
-    if r.owned do
-      """
-                  let .Ok(res_handle) = std.hot.try_box_new_shared<#{r.blood_type}>(move #{val_expr}) else {
-                      return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
-                  }
-                  let res_obj = ErtsCall.alloc_resource(
-                      api.read_at(SLOT_enif_alloc_resource),
-                      api.read_at(SLOT_#{r.api_field}),
-                      std.ffi.CSize.from_u64(std.mem.size_of<#{r.box_type}>()),
-                  )
-                  if res_obj == 0u64 {
-                      let _ = std.hot.try_box_drop<#{r.blood_type}>(res_handle)
-                      return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
-                  }
-                  let res_mtx = ErtsCall.mutex_create(api.read_at(SLOT_enif_mutex_create), c"hema_res_#{r.name_str}")
-                  if res_mtx == 0u64 {
-                      let _ = std.hot.try_box_drop<#{r.blood_type}>(res_handle)
-                      ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
-                      return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
-                  }
-                  std.ffi.MutPtr.from_raw<#{r.box_type}>(res_obj).write(
-                      #{r.box_type} { mtx: res_mtx, handle: res_handle },
-                  )
-                  let res_term = ErtsCall.make_resource(api.read_at(SLOT_enif_make_resource), env_raw, res_obj)
-                  ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
-                  #{final_expr}
-      """
-      |> String.trim_trailing()
-    else
-      """
-                  let res_obj = ErtsCall.alloc_resource(
-                      api.read_at(SLOT_enif_alloc_resource),
-                      api.read_at(SLOT_#{r.api_field}),
-                      std.ffi.CSize.from_u64(std.mem.size_of<#{r.box_type}>()),
-                  )
-                  if res_obj == 0u64 { return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw) }
-                  let res_mtx = ErtsCall.mutex_create(api.read_at(SLOT_enif_mutex_create), c"hema_res_#{r.name_str}")
-                  if res_mtx == 0u64 {
-                      ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
-                      return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
-                  }
-                  std.ffi.MutPtr.from_raw<#{r.box_type}>(res_obj).write(
-                      #{r.box_type} { mtx: res_mtx, data: #{val_expr} },
-                  )
-                  let res_term = ErtsCall.make_resource(api.read_at(SLOT_enif_make_resource), env_raw, res_obj)
-                  ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
-                  #{final_expr}
-      """
-      |> String.trim_trailing()
+    cond do
+      r.owned and r.immutable ->
+        """
+                    let .Ok(res_handle) = std.hot.try_box_new_shared<#{r.blood_type}>(move #{val_expr}) else {
+                        return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                    }
+                    let res_obj = ErtsCall.alloc_resource(
+                        api.read_at(SLOT_enif_alloc_resource),
+                        api.read_at(SLOT_#{r.api_field}),
+                        std.ffi.CSize.from_u64(std.mem.size_of<#{r.box_type}>()),
+                    )
+                    if res_obj == 0u64 {
+                        let _ = std.hot.try_box_drop<#{r.blood_type}>(res_handle)
+                        return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                    }
+                    std.ffi.MutPtr.from_raw<#{r.box_type}>(res_obj).write(
+                        #{r.box_type} { handle: res_handle },
+                    )
+                    let res_term = ErtsCall.make_resource(api.read_at(SLOT_enif_make_resource), env_raw, res_obj)
+                    ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
+                    #{final_expr}
+        """
+        |> String.trim_trailing()
+
+      r.owned ->
+        """
+                    let .Ok(res_handle) = std.hot.try_box_new_shared<#{r.blood_type}>(move #{val_expr}) else {
+                        return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                    }
+                    let res_obj = ErtsCall.alloc_resource(
+                        api.read_at(SLOT_enif_alloc_resource),
+                        api.read_at(SLOT_#{r.api_field}),
+                        std.ffi.CSize.from_u64(std.mem.size_of<#{r.box_type}>()),
+                    )
+                    if res_obj == 0u64 {
+                        let _ = std.hot.try_box_drop<#{r.blood_type}>(res_handle)
+                        return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                    }
+                    let res_mtx = ErtsCall.mutex_create(api.read_at(SLOT_enif_mutex_create), c"hema_res_#{r.name_str}")
+                    if res_mtx == 0u64 {
+                        let _ = std.hot.try_box_drop<#{r.blood_type}>(res_handle)
+                        ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
+                        return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                    }
+                    std.ffi.MutPtr.from_raw<#{r.box_type}>(res_obj).write(
+                        #{r.box_type} { mtx: res_mtx, handle: res_handle },
+                    )
+                    let res_term = ErtsCall.make_resource(api.read_at(SLOT_enif_make_resource), env_raw, res_obj)
+                    ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
+                    #{final_expr}
+        """
+        |> String.trim_trailing()
+
+      r.immutable ->
+        """
+                    let res_obj = ErtsCall.alloc_resource(
+                        api.read_at(SLOT_enif_alloc_resource),
+                        api.read_at(SLOT_#{r.api_field}),
+                        std.ffi.CSize.from_u64(std.mem.size_of<#{r.box_type}>()),
+                    )
+                    if res_obj == 0u64 { return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw) }
+                    std.ffi.MutPtr.from_raw<#{r.box_type}>(res_obj).write(
+                        #{r.box_type} { data: #{val_expr} },
+                    )
+                    let res_term = ErtsCall.make_resource(api.read_at(SLOT_enif_make_resource), env_raw, res_obj)
+                    ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
+                    #{final_expr}
+        """
+        |> String.trim_trailing()
+
+      true ->
+        """
+                    let res_obj = ErtsCall.alloc_resource(
+                        api.read_at(SLOT_enif_alloc_resource),
+                        api.read_at(SLOT_#{r.api_field}),
+                        std.ffi.CSize.from_u64(std.mem.size_of<#{r.box_type}>()),
+                    )
+                    if res_obj == 0u64 { return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw) }
+                    let res_mtx = ErtsCall.mutex_create(api.read_at(SLOT_enif_mutex_create), c"hema_res_#{r.name_str}")
+                    if res_mtx == 0u64 {
+                        ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
+                        return ErtsCall.make_badarg(api.read_at(SLOT_enif_make_badarg), env_raw)
+                    }
+                    std.ffi.MutPtr.from_raw<#{r.box_type}>(res_obj).write(
+                        #{r.box_type} { mtx: res_mtx, data: #{val_expr} },
+                    )
+                    let res_term = ErtsCall.make_resource(api.read_at(SLOT_enif_make_resource), env_raw, res_obj)
+                    ErtsCall.release_resource(api.read_at(SLOT_enif_release_resource), res_obj)
+                    #{final_expr}
+        """
+        |> String.trim_trailing()
     end
   end
 

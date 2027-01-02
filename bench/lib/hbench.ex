@@ -18,7 +18,11 @@ defmodule HBench do
        blood_type: "hbench.work.Point", elixir_module: HBench.Point, fields: [x: :f64, y: :f64]}
     ],
     resources: [
-      {:table, blood_type: "hbench.work.Table", owned: true, dtor: "hbench.work.table_dtor"},
+      {:table,
+       blood_type: "hbench.work.Table",
+       owned: true,
+       immutable: true,
+       dtor: "hbench.work.table_dtor"},
       {:counter, blood_type: "hbench.work.Counter", dtor: "hbench.work.counter_dtor"}
     ],
     nifs: [
@@ -38,7 +42,7 @@ defmodule HBench do
       {:table_new, 1,
        blood: "hbench.work.table_new", args: [{:list, :string}], returns: {:new_resource, :table}},
       {:table_lookup, 2,
-       blood: "hbench.work.table_lookup", args: [{:resource, :table}, :string], returns: :u64},
+       blood: "hbench.work.table_lookup", args: [{:resource, :table}, :binary_slice], returns: :u64},
       {:counter_new, 1,
        blood: "hbench.work.counter_new", args: [:i64], returns: {:new_resource, :counter}},
       {:counter_bump, 2,
