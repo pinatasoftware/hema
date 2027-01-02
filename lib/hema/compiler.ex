@@ -232,7 +232,7 @@ defmodule Hema.Compiler do
     System.find_executable("blood") ||
       raise """
       Blood compiler (`blood`) not found in PATH.
-      Install Blood 0.0.24+ or configure `blood: {:bin, "/path/to/blood"}` in `use Hema`.
+      Install Blood 0.0.30+ or configure `blood: {:bin, "/path/to/blood"}` in `use Hema`.
       """
   end
 

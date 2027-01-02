@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   test-macos-arm64:
-    name: macOS arm64 (OTP 29.1.1 / Elixir 1.20.4 / Blood 0.0.24)
+    name: macOS arm64 (OTP 29.1.1 / Elixir 1.20.4 / Blood 0.0.30)
     runs-on: macos-latest
 
     steps:
@@ -26,15 +26,15 @@ jobs:
           otp-version: "29.1.1"
           elixir-version: "1.20.4"
 
-      - name: Install Blood 0.0.24
+      - name: Install Blood 0.0.30
         shell: bash
         run: |
           set -euo pipefail
-          BLOOD_DIR="$HOME/.local/share/blood-0.0.24"
-          TARBALL="blood-0.0.24-macos-arm64.tar.gz"
-          EXPECTED_SHA="092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7"
+          BLOOD_DIR="$HOME/.local/share/blood-0.0.30"
+          TARBALL="blood-0.0.30-macos-arm64.tar.gz"
+          EXPECTED_SHA="302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed"
           mkdir -p "$BLOOD_DIR"
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.24/${TARBALL}" -o "/tmp/${TARBALL}"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.30/${TARBALL}" -o "/tmp/${TARBALL}"
           echo "${EXPECTED_SHA}  /tmp/${TARBALL}" | shasum -a 256 -c -
           tar -xzf "/tmp/${TARBALL}" -C "$BLOOD_DIR"
           rm -f "/tmp/${TARBALL}"

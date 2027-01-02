@@ -19,14 +19,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Linux x86_64 (OTP 29.1.1 / Elixir 1.20.4 / Blood 0.0.24)
+          - name: Linux x86_64 (OTP 29.1.1 / Elixir 1.20.4 / Blood 0.0.30)
             os: ubuntu-24.04
-            blood_tarball: blood-0.0.24-linux-x86_64.tar.gz
-            blood_sha256: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
-          - name: Linux arm64 (OTP 29.1.1 / Elixir 1.20.4 / Blood 0.0.24)
+            blood_tarball: blood-0.0.30-linux-x86_64.tar.gz
+            blood_sha256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+          - name: Linux arm64 (OTP 29.1.1 / Elixir 1.20.4 / Blood 0.0.30)
             os: ubuntu-24.04-arm
-            blood_tarball: blood-0.0.24-linux-arm64.tar.gz
-            blood_sha256: 668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9
+            blood_tarball: blood-0.0.30-linux-arm64.tar.gz
+            blood_sha256: db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387
 
     steps:
       - name: Checkout
@@ -38,15 +38,15 @@ jobs:
           otp-version: "29.1.1"
           elixir-version: "1.20.4"
 
-      - name: Install Blood 0.0.24
+      - name: Install Blood 0.0.30
         shell: bash
         run: |
           set -euo pipefail
-          BLOOD_DIR="$HOME/.local/share/blood-0.0.24"
+          BLOOD_DIR="$HOME/.local/share/blood-0.0.30"
           TARBALL="${{ matrix.blood_tarball }}"
           EXPECTED_SHA="${{ matrix.blood_sha256 }}"
           mkdir -p "$BLOOD_DIR"
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.24/${TARBALL}" -o "/tmp/${TARBALL}"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.30/${TARBALL}" -o "/tmp/${TARBALL}"
           echo "${EXPECTED_SHA}  /tmp/${TARBALL}" | sha256sum -c -
           tar -xzf "/tmp/${TARBALL}" -C "$BLOOD_DIR"
           rm -f "/tmp/${TARBALL}"

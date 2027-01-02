@@ -46,7 +46,7 @@ def deps do
 end
 ```
 
-Install the [Blood](https://github.com/anomalyco/blood/releases) compiler (`0.0.24` or compatible) so `blood` is available in `PATH` (or configure `blood: {:bin, "/path/to/blood"}` in `use Hema`). When using precompiled artifacts (`skip_compilation?: true`), the Blood compiler is not required.
+Install the [Blood](https://github.com/anomalyco/blood/releases) compiler (`0.0.30` or compatible) so `blood` is available in `PATH` (or configure `blood: {:bin, "/path/to/blood"}` in `use Hema`). When using precompiled artifacts (`skip_compilation?: true`), the Blood compiler is not required.
 
 ---
 
@@ -84,7 +84,7 @@ pub fn risky_div(a: i64, b: i64) -> i64 {
 Package {
     name: "my_calc"
     src: "."
-    toolchain: "0.0.24"
+    toolchain: "0.0.30"
     caps: []
     ffi: Ffi {
         symbols: [
@@ -279,7 +279,7 @@ end
 ## Development & Testing
 
 Verified toolchains in CI (Linux `x86_64`, Linux `arm64`, and macOS `arm64`):
-- **Blood** `0.0.24`
+- **Blood** `0.0.30`
 - **Erlang/OTP** `29.1.1` (ERTS `17.1`)
 - **Elixir** `1.20.4`
 
@@ -303,12 +303,12 @@ mix hema.clean
 
 | Target Triple | Status | Notes |
 |---|---|---|
-| `x86_64-unknown-linux-gnu` | **Proven (CI verified)** | Full integration suite and `examples/calc_demo` verified on `ubuntu-24.04` (OTP 29 / Elixir 1.20 / Blood 0.0.24). |
+| `x86_64-unknown-linux-gnu` | **Proven (CI verified)** | Full integration suite and `examples/calc_demo` verified on `ubuntu-24.04` (OTP 29 / Elixir 1.20 / Blood 0.0.30). |
 | `aarch64-unknown-linux-gnu` | **Proven (CI verified)** | Full integration suite and `examples/calc_demo` verified on `ubuntu-24.04-arm` (`RTLD_DEFAULT = 0`, ELF `.so`). |
 | `aarch64-apple-darwin` | **Proven (CI verified)** | Full integration suite and `examples/calc_demo` verified on macOS Apple Silicon (`RTLD_DEFAULT = -2`, Mach-O `.so`). |
 | `x86_64-pc-windows-msvc` | **Not yet implemented** | Requires `TWinDynNifCallbacks*` passed to `nif_init` and LLP64 `enif_*_int64` bindings. |
 
-> **Lifecycle note:** Because Blood `0.0.24` allocates a process-level `pthread_key_t` for thread-local arenas without calling `pthread_key_delete` on library unload, treat allocating Blood NIF libraries as VM-lifetime modules rather than hot-purging them in production.
+> **Lifecycle note:** Because Blood `0.0.30` allocates a process-level `pthread_key_t` for thread-local arenas without calling `pthread_key_delete` on library unload, treat allocating Blood NIF libraries as VM-lifetime modules rather than hot-purging them in production.
 
 ---
 
