@@ -51,6 +51,8 @@ All facts below were verified directly against the installed `blood 0.0.24` tool
 - `@indirect` is never matched by a `*` glob and must be listed explicitly in `ffi.symbols`.
 - `std.Unsafe` is only grantable in local packages declaring `ffi` (never in pure packages or ungranted external dependencies).
 
+Generated bindings require `memcpy` in `ffi.symbols`. Binary terms still incur one copy into Blood and one copy back to the BEAM. Decoders copy payloads longer than 32 bytes in bulk with `memcpy`; shorter payloads keep a byte loop because two libc calls cost more than a few iterations (measured on 10k short strings: +12-16% without the threshold, -4-8% with it). Binary and string encoders copy in bulk. String inputs use the same binary decoder, and iolist operations that return binaries use the same encoder. Iolist flattening and UTF-8 validation still apply. Borrowing BEAM memory for zero-copy inputs is a separate future change.
+
 ### 2.2 C ABI Primitives Available in `std.ffi`
 
 - `@repr(C)` structs/unions and `@repr(transparent)` single-word handles.

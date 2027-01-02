@@ -48,9 +48,21 @@ defmodule Hema.M3TypesTest do
       assert_raise ArgumentError, fn -> Hema.TypesFixture.xor_binary(:not_bin, 1) end
     end
 
+    test "binary codecs round-trip sub-binaries across page boundaries" do
+      bytes = :binary.copy(<<255, 0, 1, 128>>, 262_145)
+
+      for n <- [0, 1, 31, 32, 33, 4095, 4096, 1_048_576] do
+        payload = binary_part(bytes, 1, n)
+        assert Hema.TypesFixture.xor_binary(payload, 0) === payload
+        assert Hema.M5Fixture.iolist_xor([[], [payload]], 0) === payload
+      end
+    end
+
     test "UTF-8 strings handle multi-byte text and reject invalid UTF-8" do
       assert Hema.TypesFixture.greet_utf8("Hema") === "Hello, Hema!"
       assert Hema.TypesFixture.greet_utf8("Español 🩸 日本語") === "Hello, Español 🩸 日本語!"
+      large = String.duplicate("Español 🩸 日本語 ", 500)
+      assert Hema.TypesFixture.greet_utf8(large) === "Hello, " <> large <> "!"
       assert Hema.TypesFixture.greet_utf8("") === "Hello, !"
 
       assert_raise ArgumentError, fn -> Hema.TypesFixture.greet_utf8(<<0xFF, 0xFE>>) end
