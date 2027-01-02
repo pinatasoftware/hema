@@ -14,14 +14,14 @@ defmodule Mix.Tasks.Hema.New do
     * `--module` - Elixir module name to generate (default: `<App>.<Package>`)
     * `--path` - Directory for the Blood package (default: `native/<package>`)
     * `--otp-app` - OTP application name (default: current Mix project `:app`)
-    * `--toolchain` - Blood toolchain version in `package.blood` (default: `"0.0.24"`)
+    * `--toolchain` - Blood toolchain version in `package.blood` (default: `"0.0.30"`)
     * `--no-module` - Skip generating the Elixir module file
     * `--force` - Overwrite existing files without raising
   """
 
   use Mix.Task
 
-  @default_toolchain "0.0.24"
+  @default_toolchain "0.0.30"
 
   @impl true
   def run(args) do
