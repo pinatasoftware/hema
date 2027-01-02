@@ -80,6 +80,7 @@ Generated bindings require `memcpy` in `ffi.symbols`. Binary terms still incur o
    - **Consequence:**
      - `ErlNifEntry` and `ErlNifFunc[]` cannot reside in a mutable static global; they are allocated once with `calloc` during `nif_init` with library lifetime.
      - Resolved `enif_*` function pointers cannot be cached in a Blood `static mut`. Instead, the `load` callback resolves all required `enif_*` symbols into a heap-allocated `ErtsApi` struct and stores it in BEAM's per-module `priv_data` (freed in `unload`). Generated wrappers cache this pointer as described below. Pure passthrough NIFs like `identity/1` require zero `dlsym` calls on the happy path.
+     - The load callback resolves static codec atoms once with `enif_make_atom` and stores their terms alongside the function pointers in `ErtsApi`. Struct encoders pass fixed-size stack arrays of keys and values to `enif_make_map_from_arrays`. Dynamic atoms still use the length-aware ERTS calls `enif_make_new_atom_len` and `enif_make_existing_atom_len`.
 
 3. **Foreign Threads (`compiler/llvm/ffi/cdylib_embed.blood`)**
    - Blood's `RtMode.Library` (`--emit cdylib`) explicitly supports being `dlopen`ed by a foreign host and invoked from foreign OS threads (such as BEAM scheduler threads).
