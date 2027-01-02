@@ -146,6 +146,7 @@ defmodule Hema.Signature do
       type == "f64" -> :f64
       type == "bool" -> :bool
       type == "str" -> :string
+      type == "[u8]" and pos == :arg and not mut? -> :binary_slice
 
       String.starts_with?(type, "(") and String.ends_with?(type, ")") ->
         inner = String.slice(type, 1..-2//1)

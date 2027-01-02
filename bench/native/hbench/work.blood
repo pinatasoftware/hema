@@ -18,7 +18,7 @@ pub fn sum(xs: Vec<f64>) -> f64 {
     t
 }
 
-pub fn xor(b: Vec<u8>) -> u8 {
+pub fn xor(b: [u8]) -> u8 {
     let t: u8 = 0u8
     for x in b {
         t = t ^ x
@@ -38,13 +38,13 @@ pub fn words(text: str) -> Vec<str> {
     std.text.splitn(text, " ", text.len() + 1u64)
 }
 
-pub fn upcase(move text: Vec<u8>) -> Vec<u8> {
-    let i: u64 = 0
-    while i < text.len() {
-        text[i] = std.text.ascii_upper(text[i])
-        i += 1
+pub fn upcase(text: [u8], mut out: [u8]) {
+    let n = if text.len() <= out.len() { text.len() } else { out.len() }
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = std.text.ascii_upper(text[i])
+        i += 1u64
     }
-    text
 }
 
 pub fn join(parts: Vec<str>) -> Vec<u8> {
