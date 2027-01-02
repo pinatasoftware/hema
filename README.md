@@ -89,15 +89,18 @@ Package {
     ffi: Ffi {
         symbols: [
             "@indirect",
-            "calloc",
-            "free",
-            "dlsym",
-            "strlen",
+            "blood_cdylib_last_trap",
             "blood_last_trap_code",
             "blood_last_trap_msg",
-            "blood_cdylib_last_trap",
-            "nif_init",
+            "calloc",
+            "dlsym",
+            "free",
+            "getpagesize",
             "hema_gen_*",
+            "mmap",
+            "munmap",
+            "nif_init",
+            "strlen",
         ]
     }
 }

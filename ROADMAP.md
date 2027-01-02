@@ -27,7 +27,7 @@ Incremental milestones for building Hema (Pure Blood NIF integration for the BEA
 - Investigate Blood traps in a disposable BEAM VM: test whether a nested `@c_fn` wrapper + `blood_cdylib_last_trap()` can intercept a Blood trap inside Blood and translate it into `enif_raise_exception(env, :blood_trap)` so `0` (`THE_NON_VALUE`) is never returned to BEAM.
 - Investigate foreign-thread registration (`blood_thread_enter`/`blood_thread_leave`), per-thread arena adoption under sustained BEAM scheduler activity, and behavior across normal vs. dirty schedulers.
 - Test NIF module reload/upgrade refusal and clean `unload` / GC behavior (`priv_data` cleanup, memory stability across repeated calls).
-- Evaluate whether Blood's future compiler releases support ELF `--allow-shlib-undefined` or process-global read-only cells to eliminate per-call `dlsym("enif_priv_data")`.
+- Replace the generated API slot page with module-level mutable storage when Blood supports it.
 
 **Exit gate:** Written safety report distinguishing hard guarantees from non-guarantees (never claiming VM isolation beyond what is experimentally proven).
 

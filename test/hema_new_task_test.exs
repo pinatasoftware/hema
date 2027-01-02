@@ -19,6 +19,9 @@ defmodule Hema.NewTaskTest do
                "lib/demo_app/demo_nif.ex"
              ]
 
+      manifest = File.read!(Path.join(tmp, "native/demo_nif/package.blood"))
+      for symbol <- Hema.Codegen.required_ffi_symbols(), do: assert(manifest =~ inspect(symbol))
+
       ex_src = File.read!(Path.join(tmp, "lib/demo_app/demo_nif.ex"))
       assert ex_src =~ "defmodule DemoApp.DemoNif do"
       assert ex_src =~ "otp_app: :demo_app"

@@ -35,7 +35,7 @@ Study of `rusterlium/rustler` (tag `rustler-0.38.0`) identified four load-bearin
 | Exporting `nif_init` | `#[no_mangle] extern "C" fn nif_init` | `@export("nif_init") pub fn nif_init(...)` |
 | Resolving `enif_*` on Linux | `dlopen(NULL, ...)` + `dlsym` into `DYN_NIF_CALLBACKS` | `dlsym(RTLD_DEFAULT, ...)` + `@indirect` `extern service` |
 | Storing `ErlNifEntry` / `ErlNifFunc[]` | `static mut` + `std::mem::forget(Box<[ErlNifFunc]>)` | `calloc` in `nif_init` (library lifetime; Blood has no user `static mut`) |
-| Caching `enif_*` function pointers | `static mut DYN_NIF_CALLBACKS` | BEAM `priv_data` initialized in `load` callback, freed in `unload` (accessed via `enif_priv_data`) |
+| Caching `enif_*` function pointers | `static mut DYN_NIF_CALLBACKS` | BEAM `priv_data` initialized in `load` callback, freed in `unload` (generated wrappers use the API slot page when available) |
 | Attribute macros / link-time inventory | `#[rustler::nif]` proc macros + `inventory` | Not available in Blood 0.0.24; explicit registration in M0, Blood codegen planned for M2 |
 | Fault containment | `std::panic::catch_unwind` -> Erlang exception | Blood traps `_longjmp` to `@export`/`@c_fn` firewall and return `0` (invalid `ERL_NIF_TERM`); M0 prevents traps on all input/overflow paths; trap interception is a post-M0 research item |
 
@@ -77,7 +77,7 @@ All facts below were verified directly against the installed `blood 0.0.24` tool
    - Top-level Blood items are `fn`, `struct`, `enum`, `const`, `trait`, `service`, `layer`, `bundle`, `impl`, `type`, `test`, and `prop`. There is no mutable `static` global item in `Realm.User`.
    - **Consequence:**
      - `ErlNifEntry` and `ErlNifFunc[]` cannot reside in a mutable static global; they are allocated once with `calloc` during `nif_init` with library lifetime.
-     - Resolved `enif_*` function pointers cannot be cached in a Blood `static mut`. Instead, the `load` callback resolves all required `enif_*` symbols into a heap-allocated `ErtsApi` struct and stores it in BEAM's per-module `priv_data` (freed in `unload`). On each NIF call that needs ERTS functions, Hema looks up `enif_priv_data` via `dlsym(RTLD_DEFAULT, c"enif_priv_data")` and retrieves the cached `ErtsApi*` in O(1) regardless of how many ERTS functions are called. Pure passthrough NIFs like `identity/1` require zero `dlsym` calls on the happy path.
+     - Resolved `enif_*` function pointers cannot be cached in a Blood `static mut`. Instead, the `load` callback resolves all required `enif_*` symbols into a heap-allocated `ErtsApi` struct and stores it in BEAM's per-module `priv_data` (freed in `unload`). Generated wrappers cache this pointer as described below. Pure passthrough NIFs like `identity/1` require zero `dlsym` calls on the happy path.
 
 3. **Foreign Threads (`compiler/llvm/ffi/cdylib_embed.blood`)**
    - Blood's `RtMode.Library` (`--emit cdylib`) explicitly supports being `dlopen`ed by a foreign host and invoked from foreign OS threads (such as BEAM scheduler threads).
@@ -95,6 +95,16 @@ All facts below were verified directly against the installed `blood 0.0.24` tool
    - Audited diff between `v0.0.24` (`41b020de`) and `dev` (`16304ca3`) across `docs/guide/{ffi,traps}.md`, `std/ffi/`, `compiler/llvm/ffi/`, `compiler/llvm/unit/export.blood`, `compiler/drive_core/link_policy.blood`, and `compiler/drive_core/workspace/manifest/parse.blood`:
    - No changes to `std/ffi/`, `cdylib_embed.blood`, ELF `-Wl,--no-undefined`, `manifest` `ld_flags` allowlist, or the `@export`/`@c_fn`/`@indirect` contract.
    - Differences are minor: `dev` makes `test` a reserved keyword in `traps.md`, removes the unused `ContReserve` bare hook from `export.blood`, adds a Windows Clang spawn hint fix, and improves manifest error diagnostics. None affect Hema's Linux `x86_64` NIF contract.
+
+### API slot page
+
+Looking up `enif_priv_data` with `dlsym` serializes callers. In a v0.2.0 experiment on an i5-14400 with 16 schedulers, a trivial NIF took 160 ns per call with one caller and 582 ns with 16 callers. Reading a published pointer took 86 ns and 6.8 ns respectively. These are median elapsed times divided by 1.6 million direct calls after warmup and a start barrier, so the 16-caller figures measure aggregate throughput.
+
+Blood 0.0.24 lacks mutable globals and rejects unresolved ERTS symbols. As a workaround, Hema hashes the module name, a NUL byte and the package name with FNV-1a 64. The low 28 bits select a 64 KiB-aligned slot in `0x5E7A00000000..0x6E79FFFF0000`, which aligns on 4 KiB (x86_64/arm64 Linux), 16 KiB (macOS arm64), and 64 KiB (arm64 Linux) hosts. At `nif_init`, Linux requests a single host page with `MAP_FIXED_NOREPLACE`; macOS uses a non-fixed address hint (`MAP_PRIVATE | MAP_ANON`). Neither can overwrite an existing mapping.
+
+Hema uses the slot path only when `mmap` returns the exact requested address—proving fresh, exclusive ownership of a private writable anonymous page. Any misplaced mapping is immediately released with `munmap`, and any already-occupied or misaligned address selects the `dlsym` fallback callbacks (`*_dynamic`) without ever reading, writing, replacing (`MAP_FIXED`), or unmapping that address. Existing manifests need the symbols listed by `Hema.Codegen.required_ffi_symbols/0` (`mmap`, `munmap`, `getpagesize`).
+
+On a freshly acquired page, `nif_init` writes a zero pointer at +8, the full key at +16, and the magic value `HEMASLT1` at +0. After `load` builds the complete `ErtsApi` table and stores it in `priv_data`, it publishes the `api_raw` pointer into the exclusively owned page. If `load` fails before returning `0`, it clears and unmaps its owned page so a later load can acquire the slot cleanly. Because OTP only calls `unload` once all calls and resources for that library instance have finished (immediately before `dlclose`), `unload` clears its own pointer and unmaps the owned page before freeing `priv_data`. Replace this workaround with module-level mutable storage in Blood when available.
 
 ---
 
