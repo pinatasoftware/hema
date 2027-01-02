@@ -100,8 +100,8 @@ pub fn table_dtor(t: Table) needs { std.sys.Stdio } {
     }
 }
 
-pub fn table_lookup(t: Table, word: str) -> u64 {
-    match t.entries.get_cloned_str(word) {
+pub fn table_lookup(t: Table, word: [u8]) -> u64 {
+    match t.entries.lookup_bytes(word) {
         .Some(n) => n
         .None => 0u64
     }
