@@ -1,0 +1,37 @@
+group	job_name	input_name	average_ns
+sequential	Elixir	add (i64 + i64)	26.017242
+sequential	Rustler	add (i64 + i64)	41.495017
+sequential	hema	add (i64 + i64)	44.513817
+sequential	hema	collatz to 100k	16473043.975409836
+sequential	Rustler	collatz to 100k	19072670.34285714
+sequential	Elixir	collatz to 100k	35042351.43103448
+sequential	hema	frequencies of 10k words	229746.37745830938
+sequential	Rustler	frequencies of 10k words	564384.1946327684
+sequential	Elixir	frequencies of 10k words	762144.2228198233
+sequential	hema	join 10k words with ,	209223.11389354567
+sequential	Elixir	join 10k words with ,	262677.89156467956
+sequential	Rustler	join 10k words with ,	414220.00124429696
+sequential	Elixir	kept table lookup	44.478611
+sequential	Rustler	kept table lookup	85.804414
+sequential	hema	kept table lookup	154.989799
+sequential	Elixir	scale 10k points	373068.23813970864
+sequential	hema	scale 10k points	696390.5646566747
+sequential	Rustler	scale 10k points	928855.1691449814
+sequential	Elixir	split 1 MB text on spaces	5656638.580736544
+sequential	hema	split 1 MB text on spaces	9692194.116504854
+sequential	Rustler	split 1 MB text on spaces	39070327.92307692
+sequential	hema	sum 100k floats	600614.5848375452
+sequential	Elixir	sum 100k floats	688876.1286206896
+sequential	Rustler	sum 100k floats	755845.9458948165
+sequential	Rustler	upcase 1 MB binary	36441.55754555651
+sequential	hema	upcase 1 MB binary	39649.90956361745
+sequential	Elixir	upcase 1 MB binary	41376738.1632653
+sequential	hema	xor 1 MB binary	10527.664894227459
+sequential	Rustler	xor 1 MB binary	13707.787873238147
+sequential	Elixir	xor 1 MB binary	15803042.68503937
+counter	hema	kept counter bump	60.465065
+counter	Rustler	kept counter bump	68.694519
+parallel16	Rustler	add (i64 + i64)	80.2560860625
+parallel16	hema	add (i64 + i64)	90.02722675
+parallel16	hema	xor 1 MB binary	17633.938320230187
+parallel16	Rustler	xor 1 MB binary	23959.41229878689

@@ -2,6 +2,19 @@
 
 All notable changes to Hema are documented here.
 
+## 0.4.0 (2027-01-02)
+
+### Toolchain
+
+- **Upgraded to Blood `0.0.30`:** Updated CI (Linux x86_64, Linux arm64, macOS arm64), `mix hema.new` default toolchain, manifests, and tests from Blood `0.0.24` to `0.0.30`.
+
+### Performance & New Features
+
+- **Zero-copy binary slices & direct output binaries:** Added `:binary_slice` (auto-inferred from Blood `[u8]`), `:iolist_slice`, and `{:binary_out, arg_idx}` (allocates the BEAM output binary upfront and passes `mut [u8]` directly into Blood with zero extra copy). `xor 1 MB` drops from `250 µs` to `11.1 µs` (`22×` faster, `0.78×` of Rustler; 16-proc `xor 1 MB` drops from `622 µs` to `17.9 µs`, `0.71×` of Rustler), and `upcase 1 MB` drops from `698 µs` to `39.7 µs` (`18×` faster).
+- **Pointer-based `ErtsApi` table (`Ptr<u64>` + `SLOT_*` offsets):** Eliminates the per-call 504+ byte `ErtsApi` struct copy across all NIF wrappers and codecs.
+- **Lock-free `immutable: true` resources:** Resources marked `immutable: true` omit `ErlNifMutex` creation, locking, unlocking, and destruction (enforcing at compile time that no NIF binds `{:resource_mut, _}`). `owned: true, immutable: true` resources claim safely via `std.hot.try_box_claim`.
+- **Single-boundary `trap_free: true` fast path:** Opt-in option for provably non-trapping Blood functions (e.g., functions using checked `fails:` effects instead of trapping arithmetic) that inlines the NIF directly into a single `@c_fn` without an inner trampoline or `cdylib_last_trap()` check, plus a `<= 64 B` stack-buffer fast path for single `:binary_slice` NIFs. `add (i64 + i64)` drops from `70 ns` to `46 ns` (`94 ns` across 16 processes), and `kept counter bump` drops from `80 ns` to `60 ns` (`0.87×` of Rustler).
+
 ## 0.3.0 (2027-01-02)
 
 ### Performance

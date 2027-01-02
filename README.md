@@ -41,7 +41,7 @@ Add `hema` to your dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:hema, "~> 0.3.0"}
+    {:hema, "~> 0.4.0"}
   ]
 end
 ```
@@ -154,8 +154,11 @@ MyCalc.Native.risky_div(10, 0)
 | `:bool` | `boolean()` | `bool` | Strictly `:true` / `:false` |
 | `:atom` | `atom()` | `str` | UTF-8 atom encoding |
 | `:existing_atom` | `atom()` (return) | `str` | Uses `enif_make_existing_atom_len` to avoid unbounded atom creation |
-| `:binary` | `binary()` | `Vec<u8>` | Preserves empty, NUL-containing, and arbitrary byte payloads |
+| `:binary` | `binary()` | `Vec<u8>` | Preserves empty, NUL-containing, and arbitrary byte payloads (copied via `memcpy`) |
+| `:binary_slice` | `binary()` (arg) | `[u8]` | Zero-copy borrowed BEAM binary slice (also auto-inferred from Blood `[u8]`) |
 | `:iolist` | `iodata()` (arg) | `Vec<u8>` | Decodes binaries, charlists, and nested iodata via `enif_inspect_iolist_as_binary` |
+| `:iolist_slice` | `iodata()` (arg) | `[u8]` | Zero-copy binary or flattened iolist slice via `enif_inspect_iolist_as_binary` |
+| `{:binary_out, arg_idx}` | `binary()` (return) | `mut [u8]` (trailing param) | Allocates a BEAM binary sized from `argv[arg_idx]` and passes it as a direct writable slice |
 | `{:subbinary, arg_idx}` | `binary()` (return) | `(u64, u64)` (`(pos, len)`) | Bounds-checked zero-copy slice of `argv[arg_idx]` via `enif_make_sub_binary` |
 | `:string` | `String.t()` | `str` | Validated UTF-8; invalid byte sequences raise `ArgumentError` |
 | `:pid` | `pid()` | `u64` | Local BEAM PID validated via `enif_get_local_pid` |
