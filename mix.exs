@@ -1,7 +1,7 @@
 defmodule Hema.MixProject do
   use Mix.Project
 
-  @version "0.2.0"
+  @version "0.3.0"
   @source_url "https://github.com/pinatasoftware/hema"
 
   def project do
@@ -45,7 +45,7 @@ defmodule Hema.MixProject do
         "Blood" => "https://blood-lang.org"
       },
       source_url: @source_url,
-      files: ~w(lib mix.exs README.md LICENSE)
+      files: ~w(lib mix.exs README.md LICENSE CHANGELOG.md)
     ]
   end
 
@@ -56,11 +56,13 @@ defmodule Hema.MixProject do
       source_ref: "v#{@version}",
       extras: [
         "README.md",
+        "CHANGELOG.md",
         "docs/architecture.md",
         {"LICENSE", [title: "License"]}
       ],
       assets: %{"docs/assets" => "docs/assets"},
       groups_for_modules: [
+        "Runtime & Streaming": [Hema.Scheduler, Hema.Stream],
         Internals: [Hema.Compiler, Hema.Codegen, Hema.Config, Hema.Effects, Hema.Signature]
       ]
     ]

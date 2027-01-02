@@ -41,7 +41,7 @@ Add `hema` to your dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:hema, github: "pinatasoftware/hema"}
+    {:hema, "~> 0.3.0"}
   ]
 end
 ```
